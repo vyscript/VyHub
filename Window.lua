@@ -574,7 +574,7 @@
                     AnchorPoint = Vector2New(0.5, 0.5),
                     Position = UDim2.new(0.5, 0, 0.5, -64),
                     Size = UDim2FromOffset(96, 96),
-                    Image = "rbxassetid://105411783129601",
+                    Image = "rbxthumb://type=Asset&id=105411783129601&w=420&h=420",
                     ZIndex = 101,
                 })
 
