@@ -591,14 +591,15 @@ if type(Library) ~= "table" or type(Library.CreateWindow) ~= "function" then
 end
 local isMobile = false
 pcall(function() isMobile = Library:IsMobileClient() end)
-pcall(function() Library.DefaultHeaderLogo = "" end)
+local LOGO_ASSET = "rbxassetid://105411783129601"
+pcall(function() Library.DefaultHeaderLogo = LOGO_ASSET end)
 
 local UI = {}
 UI.Window = Library:CreateWindow({
     Name = "Vy Hub",
     SubName = "",
-    HideLogo = true,
-    Logo = false,
+    Logo = LOGO_ASSET,
+    HeaderLogoSize = 36,
     TabWidth = 145,
     Size = UDim2.fromOffset(760, 600),
     Acrylic = true,
