@@ -31,6 +31,11 @@ local WORLD_BY_PLACE_ID = {
     [140403681187145] = 4,
 }
 local CURRENT_WORLD = WORLD_BY_PLACE_ID[game.PlaceId]
+local TRADING_PLAZA_PLACE_IDS = {
+    [15502339080] = true,
+    [15588442388] = true,
+}
+local IS_TRADING_PLAZA = TRADING_PLAZA_PLACE_IDS[game.PlaceId] == true
 
 local state = {
     alive = true,
@@ -553,7 +558,6 @@ end
 local GUMBALL_TAP_MODES = { "Nearest", "Random" }
 local GUMBALL_STAY_MODES = { "Free", "Selected zone", "Best zone I own" }
 local GUMBALL_HATCH_MODES = { "Off", "Best zone egg", "Highest-cost affordable (heuristic)", "Nearest egg" }
-local GUMBALL_ZONES = { "Zone 1", "Zone 2", "Zone 3", "Zone 4", "Zone 5", "Zone 6", "Zone 7", "Zone 8" }
 local GUMBALL_OBJECTIVES = { "Cheapest First", "Coin Yield First", "Box Drops First", "Booth Slots First", "Pad Speed First", "Customer Flow First", "Custom Order" }
 local GUMBALL_UPGRADE_ITEMS = { "Booth Slots", "Pad Speed", "Box Drops", "Coin Yield (Store Coins)", "Customer Flow (More Customers)" }
 local GUMBALL_BOXES = {}
@@ -587,11 +591,14 @@ if type(Library) ~= "table" or type(Library.CreateWindow) ~= "function" then
 end
 local isMobile = false
 pcall(function() isMobile = Library:IsMobileClient() end)
+pcall(function() Library.DefaultHeaderLogo = "" end)
 
 local UI = {}
 UI.Window = Library:CreateWindow({
-    Name = "VY HUB | PS99",
-    SubName = "Combined Controller",
+    Name = "Vy Hub",
+    SubName = "",
+    HideLogo = true,
+    Logo = false,
     TabWidth = 145,
     Size = UDim2.fromOffset(760, 600),
     Acrylic = true,
@@ -599,9 +606,8 @@ UI.Window = Library:CreateWindow({
     SettingsTabEnabled = true,
     KeybindListEnabled = true,
     ToggleButtonEnabled = isMobile,
-    WatermarkEnabled = true,
+    WatermarkEnabled = false,
     MinimizeKey = Enum.KeyCode.RightShift,
-    WatermarkText = "VY HUB | PS99 Combined",
 })
 
 local function tab(name, icon)
@@ -620,12 +626,11 @@ UI.EggTab = tab("Eggs", "egg")
 local boostTab = tab("Buffs", "zap")
 local keyTab = tab("Keys", "key")
 local wheelTab = tab("Wheels", "rotate-cw")
-UI.BoothTab = tab("Booth", "shopping-bag")
+if IS_TRADING_PLAZA then UI.BoothTab = tab("Booth", "shopping-bag") end
 UI.ControlTab = tab("Control", "settings")
 
 UI.EventLoad = section(UI.EventTab, "Mystery Store Event")
 label(UI.EventLoad, "Current event: Gumball Rush. Halloween gameplay is not included.")
-UI.EventLoad:AddButton({ Name = "Load Event Engine", Callback = startGumball })
 UI.EventLoad:AddButton({ Name = "Enter Mystery Store", Callback = function()
     local m = feature("VyGumballRush", "Gumball Rush")
     if m then
@@ -697,7 +702,6 @@ eventBoxes:AddButton({ Name = "Save Breakables Zone Position", Callback = functi
 eventBoxes:AddButton({ Name = "Teleport To Sell Pad", Callback = function() gumballDebug("sellBoxesRun", true) end })
 
 local eggMain = section(UI.EggTab, "Egg Hatching")
-eggMain:AddButton({ Name = "Load Egg Engine", Callback = startGumball })
 eggMain:AddDropdown({ Name = "Auto Hatch", Items = GUMBALL_HATCH_MODES, Default = GUMBALL_HATCH_MODES[1], Callback = function(v)
     local value = tostring(v)
     setFeature("VyGumballRush", "autoBestZoneEgg", value == GUMBALL_HATCH_MODES[2], "Eggs")
@@ -767,22 +771,14 @@ farm:AddToggle({ Name = "Auto Collect Orbs", Default = false, Callback = functio
 farm:AddToggle({ Name = "Auto Ultimate", Default = false, Callback = function(v) setFarmingFeature("autoUltimate", v) end })
 farm:AddToggle({ Name = "Infinite Pet Speed", Default = false, Callback = function(v) setFarmingFeature("infiniteSpeed", v) end })
 local farmZones = section(UI.FarmTab, "Farming Position")
-local selectedFarmZone = 1
 farmZones:AddDropdown({ Name = "Stay At", Items = GUMBALL_STAY_MODES, Default = GUMBALL_STAY_MODES[1], Callback = function(v)
     local value = tostring(v)
     setFarmingFeature("autoZone", value == "Selected zone")
     setFarmingFeature("autoBestZone", value == "Best zone I own")
 end })
-farmZones:AddDropdown({ Name = "Zone", Items = GUMBALL_ZONES, Default = GUMBALL_ZONES[1], Callback = function(v)
-    selectedFarmZone = tonumber(tostring(v):match("%d+")) or 1
-    setFarmingFeature("selectedZone", tostring(v))
-end })
-farmZones:AddButton({ Name = "Teleport To Selected Zone", Callback = function()
-    local ok, position = gumballDebug("zonePos", selectedFarmZone)
-    if ok and position then gumballDebug("teleportTo", position) end
-end })
 farmZones:AddToggle({ Name = "Auto Buy Next Zone", Default = false, Callback = function(v) setFarmingFeature("autoBuyZone", v) end })
 
+if IS_TRADING_PLAZA then
 local booth = section(UI.BoothTab, "Booth Sniper")
 label(booth, "Changes are saved to VY_BoothSniper_Config.json for Booth Sniper only.")
 booth:AddButton({ Name = "Load Booth Sniper", Callback = startBooth })
@@ -832,6 +828,7 @@ end })
 boothWebhook:AddTextbox({ Name = "Discord ID / Mention", Default = boothConfig.Webhook.DiscordID or "", Finished = true, Callback = function(v)
     boothConfig.Webhook.DiscordID = tostring(v or ""); saveBoothConfig()
 end })
+end
 
 local appearance = section(UI.ControlTab, "Appearance")
 appearance:AddDropdown({ Name = "Theme", Items = { "Onyx", "Graphite", "Paper" }, Default = "Onyx", Callback = function(v)
@@ -843,7 +840,7 @@ local util = section(UI.ControlTab, "Controller")
 util:AddToggle({ Name = "Anti AFK", Default = true, Callback = function(v) state.antiAfk = v end })
 util:AddButton({ Name = "Load All Engines", Callback = function()
     startGumball()
-    startBooth()
+    if IS_TRADING_PLAZA then startBooth() end
 end })
 util:AddButton({ Name = "Stop All Engines", Callback = function()
     stopModule("VyGumballRush")
@@ -885,6 +882,7 @@ task.spawn(function()
         task.wait(2)
     end
 end)
+
 genv.VyHubPS99Combined = {
     Stop = function()
         if not state.alive then return end
