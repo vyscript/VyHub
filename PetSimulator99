@@ -8,20 +8,18 @@ end
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local HttpService = game:GetService("HttpService")
+local ContentProvider = game:GetService("ContentProvider")
 local LocalPlayer = Players.LocalPlayer
 local lastNotificationAt = 0
 
 local CONFIG = {
     
     GumballFile = "VY_GumballRush.lua",
-    BoothFile = "VY_BoothSniper.lua",
     LibraryFile = "VyLib.lua",
 
     
-    GumballURL = "",
-    BoothURL = "",
-    LibraryURL = "https://raw.githubusercontent.com/92tg/VYHUB/main/VyLib.lua",
+    GumballURL = "https://raw.githubusercontent.com/vyscript/VyHub/main/VY_GumballRush.lua",
+    LibraryURL = "https://raw.githubusercontent.com/vyscript/VyHub/refs/heads/main/VyLib.lua",
 }
 
 local WORLD_BY_PLACE_ID = {
@@ -31,19 +29,12 @@ local WORLD_BY_PLACE_ID = {
     [140403681187145] = 4,
 }
 local CURRENT_WORLD = WORLD_BY_PLACE_ID[game.PlaceId]
-local TRADING_PLAZA_PLACE_IDS = {
-    [15502339080] = true,
-    [15588442388] = true,
-}
-local IS_TRADING_PLAZA = TRADING_PLAZA_PLACE_IDS[game.PlaceId] == true
 
 local state = {
     alive = true,
     antiAfk = true,
     gumballLoaded = false,
-    boothLoaded = false,
     lastStatus = "Starting",
-    activeModule = "None",
 }
 
 local connections = {}
@@ -106,7 +97,16 @@ local function loadLibrary()
 end
 
 local function runSource(fileName, url, label)
-    local src, sourceKind = readSource(fileName, url)
+    local src, sourceKind
+    local localFiles = { fileName }
+    if fileName == CONFIG.GumballFile then
+        localFiles[#localFiles + 1] = "C:\\Users\\ladj2\\Documents\\My Scripts\\PS99\\GumballRush\\VY_GumballRush.lua"
+    end
+    for _, localFile in ipairs(localFiles) do
+        src, sourceKind = readSource(localFile)
+        if src then break end
+    end
+    if not src then src, sourceKind = readSource(nil, url) end
     if not src then
         notify("Loader", label .. " source not found. Set its URL or place the file in the executor workspace.", 8)
         return false, "source missing"
@@ -133,23 +133,13 @@ local function stopModule(key)
 end
 
 local function startGumball()
-    if type(genv.VyGumballRush) ~= "table" then
+    local current = genv.VyGumballRush
+    if type(current) ~= "table" or (current.State and current.State.alive == false) then
         local ok = runSource(CONFIG.GumballFile, CONFIG.GumballURL, "Gumball Rush")
         if not ok then return false end
     end
     state.gumballLoaded = type(genv.VyGumballRush) == "table"
-    state.activeModule = "Gumball Rush"
     return state.gumballLoaded
-end
-
-local function startBooth()
-    if type(genv.VyBoothSniper) ~= "table" then
-        local ok = runSource(CONFIG.BoothFile, CONFIG.BoothURL, "Booth Sniper")
-        if not ok then return false end
-    end
-    state.boothLoaded = type(genv.VyBoothSniper) == "table"
-    state.activeModule = "Booth Sniper"
-    return state.boothLoaded
 end
 
 
@@ -431,6 +421,10 @@ end
 
 local function feature(moduleKey, name)
     local module = genv[moduleKey]
+    if moduleKey == "VyGumballRush" and (type(module) ~= "table" or (module.State and module.State.alive == false)) then
+        startGumball()
+        module = genv[moduleKey]
+    end
     if type(module) ~= "table" or type(module.Features) ~= "table" then
         notify("Feature", "Load " .. name .. " first.", 4)
         return nil
@@ -453,71 +447,8 @@ local function parseKeywords(text)
     return output
 end
 
-local function boothDefaults()
-    return {
-        MinimumDiamonds = 0, Items = {}, CustomExtras = {},
-        Extras = {
-            GargantuanPet = { Enabled = false, MaxPrice = 0, PercentageProfit = 20, BlackList = {} },
-            TitanicPet = { Enabled = false, MaxPrice = 0, PercentageProfit = 20, BlackList = {} },
-            HugePet = { Enabled = false, MaxPrice = 0, PercentageProfit = 25, BlackList = {} },
-            ExclusivePet = { Enabled = false, MaxPrice = 0, PercentageProfit = 25, BlackList = {} },
-            AnyItem = { Enabled = false, MaxPrice = 0, PercentageProfit = 40, BlackList = {} },
-        },
-        Search = { Enabled = true, Delay = 3 },
-        ServerHop = { Enabled = false, Type = "Both", IdleCycles = 2, MinStay = 0 },
-        Webhook = { Enable = false, URL = "", WebhookURL = "", DiscordID = "", IconURL = "" },
-    }
-end
-
-local function boothConfigFromDisk()
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
-    local ok, exists = pcall(isfile, "VY_BoothSniper_Config.json")
-    if not ok or not exists then return nil end
-    local okRead, raw = pcall(readfile, "VY_BoothSniper_Config.json")
-    if not okRead or type(raw) ~= "string" then return nil end
-    local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
-    return okJson and type(data) == "table" and data or nil
-end
-
-local boothConfig = type(genv.VyBoothSniperConfig) == "table" and genv.VyBoothSniperConfig or boothConfigFromDisk() or boothDefaults()
-local boothDefault = boothDefaults()
-for key, value in pairs(boothDefault) do if boothConfig[key] == nil then boothConfig[key] = value end end
-boothConfig.Extras = type(boothConfig.Extras) == "table" and boothConfig.Extras or boothDefault.Extras
-for key, value in pairs(boothDefault.Extras) do if type(boothConfig.Extras[key]) ~= "table" then boothConfig.Extras[key] = value end end
-boothConfig.Items = type(boothConfig.Items) == "table" and boothConfig.Items or {}
-boothConfig.CustomExtras = type(boothConfig.CustomExtras) == "table" and boothConfig.CustomExtras or {}
-boothConfig.Search = type(boothConfig.Search) == "table" and boothConfig.Search or boothDefault.Search
-boothConfig.ServerHop = type(boothConfig.ServerHop) == "table" and boothConfig.ServerHop or boothDefault.ServerHop
-boothConfig.Webhook = type(boothConfig.Webhook) == "table" and boothConfig.Webhook or boothDefault.Webhook
-
-local function saveBoothConfig()
-    genv.VyBoothSniperConfig = boothConfig
-    local handle = genv.VyBoothSniper
-    if type(handle) == "table" and type(handle.Config) == "table" then
-        for key, value in pairs(boothConfig) do handle.Config[key] = value end
-    end
-    if type(writefile) == "function" then
-        pcall(function() writefile("VY_BoothSniper_Config.json", HttpService:JSONEncode(boothConfig)) end)
-    end
-end
-
-local boothDraft = { Class = "Egg", Item = "", MaxPrice = "0", MaxInInventory = "0" }
-local function addBoothItem()
-    local className = tostring(boothDraft.Class or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    local itemName = tostring(boothDraft.Item or ""):gsub("^%s+", ""):gsub("%s+$", "")
-    if className == "" or itemName == "" then
-        notify("Booth", "Enter both an item class and item name first.", 4)
-        return
-    end
-    boothConfig.Items[#boothConfig.Items + 1] = {
-        Class = className, Item = itemName,
-        MaxPrice = tonumber(boothDraft.MaxPrice) or 0,
-        MaxInInventory = tonumber(boothDraft.MaxInInventory) or nil,
-    }
-    saveBoothConfig()
-    notify("Booth", "Exact item rule saved for Booth Sniper.", 4)
-end
-genv.VyBoothSniperConfig = boothConfig
+local UI
+local section
 
 local function setFeatureToggle(section, moduleKey, featureKey, label, default)
     return section:AddToggle({
@@ -572,7 +503,8 @@ local function startUniversalFarming()
 end
 
 local function setFarmingFeature(featureKey, value, label)
-    if type(genv.VyGumballRush) ~= "table" then startUniversalFarming() end
+    local module = genv.VyGumballRush
+    if type(module) ~= "table" or (module.State and module.State.alive == false) then startUniversalFarming() end
     setFeature("VyGumballRush", featureKey, value, label or "Farming")
 end
 
@@ -592,9 +524,10 @@ end
 local isMobile = false
 pcall(function() isMobile = Library:IsMobileClient() end)
 local LOGO_ASSET = "rbxassetid://105411783129601"
+local LOADING_LOGO_ASSET = "rbxthumb://type=Asset&id=105411783129601&w=420&h=420"
 pcall(function() Library.DefaultHeaderLogo = LOGO_ASSET end)
 
-local UI = {}
+UI = {}
 UI.Window = Library:CreateWindow({
     Name = "Vy Hub",
     SubName = "",
@@ -611,10 +544,78 @@ UI.Window = Library:CreateWindow({
     MinimizeKey = Enum.KeyCode.RightShift,
 })
 
+local function drawVyLogo(imageObject)
+    local image = imageObject and imageObject.Instance
+    if not image then return end
+    image.Image = ""
+    image.ImageTransparency = 1
+    image.BackgroundColor3 = Color3.fromRGB(255, 126, 0)
+    image.BackgroundTransparency = 0
+    local corner = image:FindFirstChild("VyLogoCorner")
+    if not corner then
+        corner = Instance.new("UICorner")
+        corner.Name = "VyLogoCorner"
+        corner.Parent = image
+    end
+    corner.CornerRadius = UDim.new(1, 0)
+    local stroke = image:FindFirstChild("VyLogoStroke")
+    if not stroke then
+        stroke = Instance.new("UIStroke")
+        stroke.Name = "VyLogoStroke"
+        stroke.Parent = image
+    end
+    stroke.Color = Color3.fromRGB(55, 55, 55)
+    stroke.Thickness = 4
+    local text = image:FindFirstChild("VyLogoText")
+    if not text then
+        text = Instance.new("TextLabel")
+        text.Name = "VyLogoText"
+        text.Parent = image
+    end
+    text.BackgroundTransparency = 1
+    text.Size = UDim2.fromScale(1, 1)
+    text.Position = UDim2.fromScale(0, 0)
+    text.Font = Enum.Font.GothamBlack
+    text.Text = "Vy"
+    text.TextColor3 = Color3.fromRGB(10, 10, 10)
+    text.TextScaled = true
+    text.TextXAlignment = Enum.TextXAlignment.Center
+    text.TextYAlignment = Enum.TextYAlignment.Center
+    text.ZIndex = image.ZIndex + 1
+end
+
+local function applyLogo(preload)
+    local items = UI.Window.Items
+    local headerLogo = items and items["Logo"]
+    local loadingLogo = items and items["LoadingLogo"]
+    if headerLogo and headerLogo.Instance then
+        headerLogo.Instance.Image = LOADING_LOGO_ASSET
+        headerLogo.Instance.ImageColor3 = Color3.new(1, 1, 1)
+        headerLogo.Instance.Visible = true
+        drawVyLogo(headerLogo)
+    end
+    if loadingLogo and loadingLogo.Instance then
+        loadingLogo.Instance.Image = LOADING_LOGO_ASSET
+        loadingLogo.Instance.ImageColor3 = Color3.new(1, 1, 1)
+        loadingLogo.Instance.ImageTransparency = 0
+        loadingLogo.Instance.Visible = true
+        if preload then pcall(function() ContentProvider:PreloadAsync({ loadingLogo.Instance }) end) end
+        drawVyLogo(loadingLogo)
+    end
+end
+pcall(applyLogo, true)
+task.spawn(function()
+    for _ = 1, 30 do
+        if not state.alive then return end
+        pcall(applyLogo, false)
+        task.wait(0.1)
+    end
+end)
+
 local function tab(name, icon)
     return UI.Window:AddTab({ Name = name, Icon = icon })
 end
-local function section(t, name)
+section = function(t, name)
     return t:AddSection({ Name = name })
 end
 local function label(s, text)
@@ -627,7 +628,6 @@ UI.EggTab = tab("Eggs", "egg")
 local boostTab = tab("Buffs", "zap")
 local keyTab = tab("Keys", "key")
 local wheelTab = tab("Wheels", "rotate-cw")
-if IS_TRADING_PLAZA then UI.BoothTab = tab("Booth", "shopping-bag") end
 UI.ControlTab = tab("Control", "settings")
 
 UI.EventLoad = section(UI.EventTab, "Mystery Store Event")
@@ -779,75 +779,8 @@ farmZones:AddDropdown({ Name = "Stay At", Items = GUMBALL_STAY_MODES, Default = 
 end })
 farmZones:AddToggle({ Name = "Auto Buy Next Zone", Default = false, Callback = function(v) setFarmingFeature("autoBuyZone", v) end })
 
-if IS_TRADING_PLAZA then
-local booth = section(UI.BoothTab, "Booth Sniper")
-label(booth, "Changes are saved to VY_BoothSniper_Config.json for Booth Sniper only.")
-booth:AddButton({ Name = "Load Booth Sniper", Callback = startBooth })
-booth:AddButton({ Name = "Stop Booth Sniper", Callback = function() stopModule("VyBoothSniper") end })
-local boothRules = section(UI.BoothTab, "Exact Item Rule")
-boothRules:AddTextbox({ Name = "Class", Default = "Egg", Finished = true, Callback = function(v) boothDraft.Class = v end })
-boothRules:AddTextbox({ Name = "Item Name", Placeholder = "Exclusive Egg 71", Finished = true, Callback = function(v) boothDraft.Item = v end })
-boothRules:AddTextbox({ Name = "Max Price (0 = no cap)", Default = "0", Numeric = true, Finished = true, Callback = function(v) boothDraft.MaxPrice = v end })
-boothRules:AddTextbox({ Name = "Max In Inventory (blank = no limit)", Default = "0", Numeric = true, Finished = true, Callback = function(v) boothDraft.MaxInInventory = v end })
-boothRules:AddButton({ Name = "Add And Save Exact Item", Callback = addBoothItem })
-boothRules:AddButton({ Name = "Clear Exact Item Rules", Callback = function()
-    boothConfig.Items = {}
-    saveBoothConfig()
-end })
-local boothLimits = section(UI.BoothTab, "Limits / Search")
-boothLimits:AddTextbox({ Name = "Minimum Diamonds", Default = tostring(boothConfig.MinimumDiamonds or 0), Numeric = true, Finished = true, Callback = function(v)
-    boothConfig.MinimumDiamonds = tonumber(v) or 0; saveBoothConfig()
-end })
-boothLimits:AddToggle({ Name = "Search Through Trading Terminal", Default = boothConfig.Search.Enabled ~= false, Callback = function(v)
-    boothConfig.Search.Enabled = v; saveBoothConfig()
-end })
-boothLimits:AddSlider({ Name = "Search Delay", Min = 1, Max = 30, Default = tonumber(boothConfig.Search.Delay) or 3, Decimals = 1, Suffix = "s", Callback = function(v)
-    boothConfig.Search.Delay = tonumber(v) or 3; saveBoothConfig()
-end })
-boothLimits:AddToggle({ Name = "Server Hop When Idle", Default = boothConfig.ServerHop.Enabled == true, Callback = function(v)
-    boothConfig.ServerHop.Enabled = v; saveBoothConfig()
-end })
-boothLimits:AddDropdown({ Name = "Server Hop Type", Items = { "Both", "Normal", "Pro" }, Default = boothConfig.ServerHop.Type or "Both", Callback = function(v)
-    boothConfig.ServerHop.Type = v; saveBoothConfig()
-end })
-boothLimits:AddSlider({ Name = "Idle Cycles", Min = 1, Max = 20, Default = tonumber(boothConfig.ServerHop.IdleCycles) or 2, Decimals = 1, Callback = function(v)
-    boothConfig.ServerHop.IdleCycles = math.floor(tonumber(v) or 2); saveBoothConfig()
-end })
-boothLimits:AddSlider({ Name = "Minimum Stay", Min = 0, Max = 300, Default = tonumber(boothConfig.ServerHop.MinStay) or 0, Decimals = 1, Suffix = "s", Callback = function(v)
-    boothConfig.ServerHop.MinStay = tonumber(v) or 0; saveBoothConfig()
-end })
-local boothExtras = section(UI.BoothTab, "Category Extras")
-for _, kind in ipairs({ "GargantuanPet", "TitanicPet", "HugePet", "ExclusivePet", "AnyItem" }) do
-    boothExtras:AddToggle({ Name = "Snipe " .. kind, Default = boothConfig.Extras[kind].Enabled == true, Callback = function(v)
-        boothConfig.Extras[kind].Enabled = v; saveBoothConfig()
-    end })
-end
-local boothWebhook = section(UI.BoothTab, "Booth Webhook")
-boothWebhook:AddTextbox({ Name = "Webhook URL", Default = boothConfig.Webhook.WebhookURL or boothConfig.Webhook.URL or "", Finished = true, Callback = function(v)
-    boothConfig.Webhook.WebhookURL = tostring(v or ""); boothConfig.Webhook.URL = tostring(v or ""); saveBoothConfig()
-end })
-boothWebhook:AddTextbox({ Name = "Discord ID / Mention", Default = boothConfig.Webhook.DiscordID or "", Finished = true, Callback = function(v)
-    boothConfig.Webhook.DiscordID = tostring(v or ""); saveBoothConfig()
-end })
-end
-
-local appearance = section(UI.ControlTab, "Appearance")
-appearance:AddDropdown({ Name = "Theme", Items = { "Onyx", "Graphite", "Paper" }, Default = "Onyx", Callback = function(v)
-    pcall(function() Library:ApplyThemePreset(tostring(v)) end)
-end })
-label(appearance, "Choose a VYLIB theme and switch it live.")
-
-local util = section(UI.ControlTab, "Controller")
-util:AddToggle({ Name = "Anti AFK", Default = true, Callback = function(v) state.antiAfk = v end })
-util:AddButton({ Name = "Load All Engines", Callback = function()
-    startGumball()
-    if IS_TRADING_PLAZA then startBooth() end
-end })
-util:AddButton({ Name = "Stop All Engines", Callback = function()
-    stopModule("VyGumballRush")
-    stopModule("VyBoothSniper")
-    notify("Controller", "All engines stopped.", 4)
-end })
+local utilities = section(UI.ControlTab, "Utilities")
+utilities:AddToggle({ Name = "Anti AFK", Default = true, Callback = function(v) state.antiAfk = v end })
 local webhook = section(UI.ControlTab, "Webhook Notifications")
 webhook:AddTextbox({ Name = "Webhook URL", Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v)
     setFeature("VyGumballRush", "webhookUrl", tostring(v or ""), "Gumball Rush")
@@ -858,8 +791,8 @@ end })
 webhook:AddToggle({ Name = "Webhook Notifications", Default = false, Callback = function(v)
     setFeature("VyGumballRush", "webhookEnabled", v, "Gumball Rush")
 end })
-label(util, "No rank progression, rank farming, or full AutoRank engine is included.")
-local statusLabel = label(util, "Status: Starting")
+label(utilities, "No rank progression, rank farming, or full AutoRank engine is included.")
+local statusLabel = label(utilities, "Status: Starting")
 
 local function setText(obj, text)
     if obj and type(obj.SetText) == "function" then pcall(obj.SetText, obj, text) end
@@ -877,7 +810,6 @@ task.spawn(function()
     while state.alive do
         local loaded = {}
         if type(genv.VyGumballRush) == "table" then loaded[#loaded + 1] = "Event" end
-        if type(genv.VyBoothSniper) == "table" then loaded[#loaded + 1] = "Booth" end
         state.lastStatus = #loaded > 0 and table.concat(loaded, ", ") or "No engines loaded"
         setText(statusLabel, "Status: " .. state.lastStatus)
         task.wait(2)
@@ -891,14 +823,12 @@ genv.VyHubPS99Combined = {
         for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
         connections = {}
         stopModule("VyGumballRush")
-        stopModule("VyBoothSniper")
         pcall(function() if Library.Unload then Library:Unload() end end)
     end,
     State = state,
     Config = CONFIG,
     Modules = {
         Gumball = function() return genv.VyGumballRush end,
-        Booth = function() return genv.VyBoothSniper end,
     },
 }
 
@@ -907,4 +837,4 @@ pcall(function()
     if type(Library.LoadAutoloadConfig) == "function" then Library:LoadAutoloadConfig(true) end
 end)
 
-notify("VY HUB", "PS99 Combined Controller loaded. RightShift opens the menu.", 6)
+notify("VY HUB", "PS99 script loaded. RightShift opens the menu.", 6)
