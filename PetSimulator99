@@ -8,19 +8,1440 @@ end
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 local ContentProvider = game:GetService("ContentProvider")
 local LocalPlayer = Players.LocalPlayer
 local lastNotificationAt = 0
 
 local CONFIG = {
-    
     GumballFile = "VY_GumballRush.lua",
+    BoothFile = "VY_BoothSniper.luau",
     LibraryFile = "VyLib.lua",
+    CombinedFile = "VYHUB_PS99_Combined.lua",
 
-    
     GumballURL = "https://raw.githubusercontent.com/vyscript/VyHub/main/VY_GumballRush.lua",
+    BoothURL = "",
     LibraryURL = "https://raw.githubusercontent.com/vyscript/VyHub/refs/heads/main/VyLib.lua",
+    CombinedLoaderURL = "",
 }
+
+local BOOTH_SNIPER_SOURCE = [===[local genv = (type(getgenv) == "function" and getgenv()) or _G
+if type(genv.VyBoothSniper) == "table" and type(genv.VyBoothSniper.Stop) == "function" then
+    pcall(genv.VyBoothSniper.Stop)
+    task.wait(0.3)
+end
+if genv.VyBoothSniperStartJob == game.JobId and type(genv.VyBoothSniperStartAt) == "number" and os.clock() - genv.VyBoothSniperStartAt < 20 and type(genv.VyBoothSniper) ~= "table" then
+    return
+end
+genv.VyBoothSniperStartJob = game.JobId
+genv.VyBoothSniperStartAt = os.clock()
+
+local K, V, G, F = {}, {}, {}, {}
+
+K.TAG = "[VY BoothSniper] "
+K.VERSION = "1.3.9"
+K.RUN_FILE = "VY_BoothSniper.luau"
+K.CONFIG_FILE = "VY_BoothSniper_Config.json"
+K.STATS_FILE = "VY_BoothSniper_Stats.json"
+K.LOADER_FILE = "VY_BoothSniper_Loader.json" -- Loader Link + Key, So The Sniper Can Restart After Every Teleport
+K.TARGET_FILE = "VY_BoothSniper_Target.json" -- Where The Sniper Is Going (Written Before A Teleport, Read On Arrival)
+K.PLACES = { Normal = 15502339080, Pro = 15588442388 }
+K.SCAN_INTERVAL = 2
+K.CHECK_LOG_LIMIT = 25 -- Listing Checks Written To The Log Per Server
+K.TARGET_WAIT = 6 -- Seconds To Wait For The Listing The Terminal Pointed At After Landing
+K.BUY_COOLDOWN = 1.2
+K.TELEPORT_WAIT = 0.6
+K.MAX_SEARCH_PER_CYCLE = 40
+K.TELEPORT_ATTEMPT_WAIT = 10 -- Seconds To Wait For One Teleport Call To Take Effect Before Trying The Next Way
+K.MIN_STAY = 0 -- Default Seconds To Stay In A Server Before The Next Teleport (Config ServerHop.MinStay Overrides It)
+K.TELEPORT_FAIL_LIMIT = 3 -- Failed Teleports In A Row Before Teleporting Is Paused
+K.TELEPORT_PAUSE = 180 -- Seconds To Pause Teleporting After Repeated Failures (Scanning And Buying Here Continue)
+K.ICON_URL = "https://raw.githubusercontent.com/92tg/VYHUB/refs/heads/main/007fcb2f-a905-4dd4-8776-1a5a1c6fef3c.png" -- Public URL of the VyHub logo (webhook avatar + footer icon); Webhook.IconURL in the config overrides it
+K.DEFAULT_CONFIG = {
+    MinimumDiamonds = 0,
+    Items = {},
+    Extras = {},
+    CustomExtras = {},
+    Search = { Enabled = true, Delay = 3 },
+    ServerHop = { Enabled = false, Type = "Both", IdleCycles = 2, MinStay = 0 },
+    Webhook = { Enabled = false, URL = "" },
+}
+
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+if not game:IsLoaded() then game.Loaded:Wait() end
+while not Players.LocalPlayer do task.wait(0.2) end
+local LocalPlayer = Players.LocalPlayer
+
+local state = {
+    alive = true,
+    status = "starting",
+    scans = 0,
+    searches = 0,
+    purchases = 0,
+    spent = 0,
+    lastBuyAt = 0,
+    idleCycles = 0,
+    teleporting = false,
+    note = nil,
+}
+local connections = {}
+local logOnceSeen = {}
+
+K.LOG_FILE = "VY_BoothSniper_Log.txt"
+local function fileLog(level, msg)
+    if type(writefile) ~= "function" or type(readfile) ~= "function" or type(isfile) ~= "function" then return end
+    pcall(function()
+        local line = string.format("%s %s %s %s" .. string.char(10), os.date("%H:%M:%S"), level, string.sub(game.JobId, 1, 8), msg)
+        local old = isfile(K.LOG_FILE) and readfile(K.LOG_FILE) or ""
+        if #old > 300000 then old = "" end
+        writefile(K.LOG_FILE, old .. line)
+    end)
+end
+local function log(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    msg = ok and msg or tostring(fmt)
+    print(K.TAG .. msg)
+    fileLog("I", msg)
+end
+local function warnlog(fmt, ...)
+    local ok, msg = pcall(string.format, fmt, ...)
+    msg = ok and msg or tostring(fmt)
+    warn(K.TAG .. msg)
+    fileLog("W", msg)
+end
+local function logOnce(key, fmt, ...)
+    if logOnceSeen[key] then return end
+    logOnceSeen[key] = true
+    warnlog(fmt, ...)
+end
+local function track(conn)
+    if conn then connections[#connections + 1] = conn end
+    return conn
+end
+
+K.IDENTITY_GAME = 2
+local canSetIdentity = type(setthreadidentity) == "function"
+K.IDENTITY_EXEC = 7
+if type(getthreadidentity) == "function" then
+    local ok, id = pcall(getthreadidentity)
+    if ok and type(id) == "number" then K.IDENTITY_EXEC = id end
+end
+local function gcall(fn, ...)
+    if type(fn) ~= "function" then return false, "gcall: not a function" end
+    if canSetIdentity then pcall(setthreadidentity, K.IDENTITY_GAME) end
+    local r = table.pack(pcall(fn, ...))
+    if canSetIdentity then pcall(setthreadidentity, K.IDENTITY_EXEC) end
+    return table.unpack(r, 1, r.n)
+end
+local function gval(fn, ...)
+    local ok, a, b, c = gcall(fn, ...)
+    if ok then return a, b, c end
+    return nil
+end
+local function isfn(t, k)
+    return type(t) == "table" and type(t[k]) == "function"
+end
+local function notify() end
+local function readJson(name)
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+    local ok, exists = pcall(isfile, name)
+    if not (ok and exists) then return nil end
+    local okR, raw = pcall(readfile, name)
+    if not okR or type(raw) ~= "string" then return nil end
+    local okJ, data = pcall(HttpService.JSONDecode, HttpService, raw)
+    return okJ and type(data) == "table" and data or nil
+end
+local function writeJson(name, data)
+    if type(writefile) ~= "function" then return false end
+    local okJ, raw = pcall(HttpService.JSONEncode, HttpService, data)
+    if not okJ then return false end
+    return pcall(writefile, name, raw)
+end
+
+local function req(path)
+    local deadline = os.clock() + 90
+    local lastErr
+    repeat
+        local ok, mod = gcall(function()
+            local node = RS
+            for seg in string.gmatch(path, "[^%.]+") do
+                node = node:WaitForChild(seg, 5)
+                if not node then error("missing " .. path) end
+            end
+            return require(node)
+        end)
+        if ok then return mod end
+        lastErr = mod
+        task.wait(1)
+    until os.clock() > deadline or not state.alive
+    logOnce("mod-" .. path, "module %s unavailable: %s", path, tostring(lastErr))
+    return nil
+end
+
+local function boothsRendered()
+    local things = workspace:FindFirstChild("__THINGS")
+    local booths = things and things:FindFirstChild("Booths")
+    return booths and #booths:GetChildren() or 0
+end
+local function waitForGame()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    while state.alive and not (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")) do task.wait(0.5) end
+    if game.PlaceId ~= K.PLACES.Normal and game.PlaceId ~= K.PLACES.Pro then
+        task.wait(1)
+        return
+    end
+    local t0 = os.clock()
+    while state.alive and os.clock() - t0 < 90 do
+        local gui = LocalPlayer:FindFirstChild("PlayerGui")
+        local ready = gui and gui:FindFirstChild("BoothPrompt") ~= nil
+        if boothsRendered() > 0 and ready then break end
+        if ready and os.clock() - t0 > 30 then break end
+        task.wait(1)
+    end
+    task.wait(3)
+    log("game ready after %ds (%d booths rendered)", math.floor(os.clock() - t0), boothsRendered())
+end
+waitForGame()
+
+G.Network = req("Library.Client.Network")
+G.Save = req("Library.Client.Save")
+G.CurrencyCmds = req("Library.Client.CurrencyCmds")
+G.Items = req("Library.Items")
+G.Directory = req("Library.Directory")
+G.RAPCmds = req("Library.Client.RAPCmds")
+G.Message = req("Library.Client.Message")
+G.Signal = req("Library.Signal")
+G.PlaceFile = req("Library.Modules.PlaceFile")
+G.TradingPlazaCmds = req("Library.Client.TradingPlazaCmds")
+G.TradingTerminalUtil = req("Library.Util.TradingTerminalUtil")
+G.BoothCmds = req("Library.Client.BoothCmds")
+
+track(TeleportService.TeleportInitFailed:Connect(function(plr, result, msg)
+    if plr == LocalPlayer then V.lastTeleportFail = tostring(result) .. " " .. tostring(msg) end
+end))
+
+local function netInvoke(name, ...)
+    if not isfn(G.Network, "Invoke") then return false, "Network.Invoke unavailable" end
+    return gcall(G.Network.Invoke, name, ...)
+end
+local function diamonds()
+    if isfn(G.CurrencyCmds, "Get") then
+        local v = gval(G.CurrencyCmds.Get, "Diamonds")
+        if type(v) == "number" then return v end
+    end
+    return 0
+end
+local function inPlaza()
+    return G.PlaceFile and G.PlaceFile.IsTradingPlaza == true
+end
+local function shorten(n)
+    n = tonumber(n) or 0
+    local a = math.abs(n)
+    if a >= 1e12 then return string.format("%.2fT", n / 1e12) end
+    if a >= 1e9 then return string.format("%.2fB", n / 1e9) end
+    if a >= 1e6 then return string.format("%.2fM", n / 1e6) end
+    if a >= 1e3 then return string.format("%.1fK", n / 1e3) end
+    return tostring(math.floor(n))
+end
+local function commas(n)
+    local s = tostring(math.floor(tonumber(n) or 0))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+    return (out:gsub("^,", ""))
+end
+
+local function has(list, value)
+    if type(list) ~= "table" then return false end
+    for _, v in ipairs(list) do
+        if v == value then return true end
+    end
+    return false
+end
+local function normalizeList(list)
+    local out = {}
+    if type(list) == "table" then
+        for _, v in ipairs(list) do out[#out + 1] = v end
+    end
+    return out
+end
+local function loadConfig()
+    local cfg = genv.VyBoothSniperConfig or genv.VyHubBoothSniperSettings or _G.VyBoothSniperConfig
+    if type(cfg) ~= "table" and type(genv.VyConfig) == "table" and (type(genv.VyConfig.Items) == "table" or type(genv.VyConfig.Extras) == "table") then cfg = genv.VyConfig end
+    local source = "genv"
+    if type(cfg) ~= "table" then
+        cfg = readJson(K.CONFIG_FILE)
+        source = "file"
+    else
+        writeJson(K.CONFIG_FILE, cfg)
+    end
+    if type(cfg) ~= "table" then
+        cfg = {}
+        source = "default"
+    end
+    local out = {}
+    for k, v in pairs(K.DEFAULT_CONFIG) do out[k] = v end
+    for k, v in pairs(cfg) do out[k] = v end
+    out.Items = normalizeList(cfg.Items)
+    out.Extras = type(cfg.Extras) == "table" and cfg.Extras or {}
+    out.CustomExtras = type(cfg.CustomExtras) == "table" and cfg.CustomExtras or {}
+    out.Search = type(cfg.Search) == "table" and cfg.Search or K.DEFAULT_CONFIG.Search
+    out.ServerHop = type(cfg.ServerHop) == "table" and cfg.ServerHop or K.DEFAULT_CONFIG.ServerHop
+    out.Webhook = type(cfg.Webhook) == "table" and cfg.Webhook or K.DEFAULT_CONFIG.Webhook
+    out.MinimumDiamonds = tonumber(cfg.MinimumDiamonds) or 0
+    V.configSource = source
+    return out
+end
+F.config = loadConfig()
+
+local function extraRules(name)
+    local raw = F.config.Extras[name]
+    if type(raw) ~= "table" then return {} end
+    if raw.Enabled ~= nil then return { raw } end
+    return raw
+end
+local function customRules()
+    local out = {}
+    for className, raw in pairs(F.config.CustomExtras) do
+        if type(raw) == "table" then
+            local list = raw.Enabled ~= nil and { raw } or raw
+            for _, r in ipairs(list) do
+                if type(r) == "table" then out[#out + 1] = { class = className, rule = r } end
+            end
+        end
+    end
+    return out
+end
+
+V.skipLogged = {}
+V.stats = readJson(K.STATS_FILE) or { bought = {}, totalBought = 0, totalSpent = 0, startedAt = os.time() }
+V.bootClock = os.clock()
+V.teleportFails = 0
+V.teleportPauseUntil = 0
+if type(V.stats.bought) ~= "table" then V.stats.bought = {} end
+if type(V.stats.visited) ~= "table" then V.stats.visited = {} end
+V.stats.visited[game.JobId] = os.time()
+K.REVISIT_SECONDS = 600
+writeJson(K.STATS_FILE, V.stats)
+local function saveStats()
+    writeJson(K.STATS_FILE, V.stats)
+end
+
+local function itemClassName(item)
+    local ok, name = pcall(function() return item.Class.Name end)
+    return ok and name or "?"
+end
+local function itemStackKey(item)
+    local ok, key = pcall(function() return item:StackKey() end)
+    return ok and key or nil
+end
+local function itemName(item)
+    local ok, name = pcall(function() return item:GetName() end)
+    return ok and name or tostring(gval(function() return item:GetId() end))
+end
+local function itemId(item)
+    local ok, id = pcall(function() return item:GetId() end)
+    return ok and id or nil
+end
+local function itemRap(item)
+    local ok, rap = pcall(function() return item:GetRAP() end)
+    if ok and type(rap) == "number" and rap > 0 then return rap end
+    return nil
+end
+local function itemIcon(item)
+    local ok, icon = pcall(function() return item:GetIcon() end)
+    return ok and icon or nil
+end
+K.VARIANT_CLASSES = { Pet = true, Card = true }
+local function itemFlags(item)
+    local f = { pet = itemClassName(item) == "Pet" }
+    local function m(name)
+        if type(item[name]) ~= "function" then return nil end
+        local ok, v = pcall(item[name], item)
+        if ok then return v end
+        return nil
+    end
+    f.golden = m("IsGolden") == true
+    f.rainbow = m("IsRainbow") == true
+    f.shiny = m("IsShiny") == true
+    f.canShiny = type(item.IsShiny) == "function"
+    f.huge = m("IsHuge") == true
+    f.titanic = m("IsTitanic") == true
+    f.gargantuan = m("IsGargantuan") == true
+    f.exclusiveLevel = tonumber(m("GetExclusiveLevel")) or 0
+    return f
+end
+local petFlags = itemFlags
+local function variantTier(flags)
+    if flags.rainbow then return 2 end
+    if flags.golden then return 1 end
+    return 0
+end
+local function itemTier(item)
+    local ok, tier = pcall(function() return item:GetTier() end)
+    return ok and tonumber(tier) or 0
+end
+-- Counts from the save inventory: the game's CountExact reads a client state container that stays empty for eggs
+-- (and some other classes), so it answers 0 even when the item is owned.
+local function saveCount(item)
+    local cls, key = itemClassName(item), itemStackKey(item)
+    if not key or not (isfn(G.Save, "Get") and G.Items and type(G.Items.From) == "function") then return nil end
+    local ok, total = gcall(function()
+        local save = G.Save.Get()
+        local inv = save and save.Inventory
+        if type(inv) ~= "table" or next(inv) == nil then return nil end -- save not loaded yet (right after a teleport)
+        local bucket = inv[cls]
+        local sum = 0
+        for _, data in pairs(bucket or {}) do
+            local okB, it = pcall(G.Items.From, cls, data)
+            if okB and it and it:StackKey() == key then sum += tonumber(data._am) or 1 end
+        end
+        return sum
+    end)
+    return ok and tonumber(total) or nil
+end
+local function ownedCount(item)
+    local fromSave = saveCount(item)
+    if fromSave then return fromSave end
+    local ok, n = gcall(function() return item:Clone():SetAmount(1):CountExact() end)
+    return ok and tonumber(n) or 0
+end
+local function listingAmount(listing)
+    local ok, n = pcall(function() return listing.Item:GetAmount() end)
+    n = ok and tonumber(n) or 1
+    return math.max(1, math.floor(n))
+end
+
+local function buildItem(className, id, tier, shiny, quiet)
+    local ok, item = gcall(function()
+        local ctor = G.Items[className] or (G.Items.Types and G.Items.Types[className])
+        if type(ctor) ~= "function" and type(ctor) ~= "table" then error("unknown class " .. tostring(className)) end
+        local it = ctor(id)
+        if K.VARIANT_CLASSES[className] then
+            if tier == 1 and type(it.SetGolden) == "function" then it = it:SetGolden() elseif tier == 2 and type(it.SetRainbow) == "function" then it = it:SetRainbow() end
+        elseif type(tier) == "number" and tier > 0 and type(it.SetTier) == "function" then
+            it = it:SetTier(tier)
+        end
+        if shiny and type(it.SetShiny) == "function" then it = it:SetShiny(true) end
+        return it
+    end)
+    if ok then return item end
+    if not quiet then logOnce("item-" .. tostring(className) .. tostring(id), "could not build %s %s: %s", tostring(className), tostring(id), tostring(item)) end
+    return nil
+end
+local function searchVariants(entry)
+    local list = {}
+    local tiers = {}
+    if K.VARIANT_CLASSES[entry.Class] then
+        if type(entry.Tier) == "number" then tiers = { entry.Tier } else tiers = { 0, 1, 2 } end
+    else
+        tiers = { type(entry.Tier) == "number" and entry.Tier or 0 }
+    end
+    local shinies
+    local probe = buildItem(entry.Class, entry.Item, 0, false)
+    local canShiny = probe ~= nil and type(probe.SetShiny) == "function" and type(probe.IsShiny) == "function"
+    if entry.Shiny == true then shinies = { true } elseif entry.Shiny == false or not canShiny then shinies = { false } else shinies = { false, true } end
+    for _, t in ipairs(tiers) do
+        for _, s in ipairs(shinies) do
+            local optional = (entry.Tier == nil and t ~= 0) or (entry.Shiny == nil and s)
+            local item = buildItem(entry.Class, entry.Item, t, s, optional)
+            if item then
+                local key = itemStackKey(item)
+                local valid = true
+                if isfn(G.TradingTerminalUtil, "Exists") and key then valid = gval(G.TradingTerminalUtil.Exists, entry.Class, key) ~= false end
+                if key and valid then list[#list + 1] = { item = item, key = key, class = entry.Class, entry = entry } end
+            end
+        end
+    end
+    return list
+end
+
+local function priceRule(rule, price, rap)
+    local maxPrice = tonumber(rule.MaxPrice) or 0
+    local pct = tonumber(rule.PercentageProfit)
+    if maxPrice <= 0 and pct == nil then return false, "no price rule: set MaxPrice or PercentageProfit" end
+    if maxPrice > 0 and price > maxPrice then return false, string.format("price is above MaxPrice %s", commas(maxPrice)) end
+    if pct ~= nil then
+        if not rap then return false, "RAP is unknown, so PercentageProfit cannot be checked" end
+        local most = rap * (1 - pct / 100)
+        if price > most then return false, string.format("price is above PercentageProfit %s%%: needs %s or less (RAP %s)", tostring(pct), commas(most), commas(rap)) end
+    end
+    return true
+end
+local function matchesEntry(entry, item, flags)
+    if itemClassName(item) ~= entry.Class then return false end
+    if itemId(item) ~= entry.Item then return false end
+    if K.VARIANT_CLASSES[entry.Class] then
+        if type(entry.Tier) == "number" and variantTier(flags) ~= entry.Tier then return false end
+    elseif type(entry.Tier) == "number" and itemTier(item) ~= entry.Tier then
+        return false
+    end
+    if entry.Shiny == true and not flags.shiny then return false end
+    if entry.Shiny == false and flags.shiny then return false end
+    return true
+end
+local function matchesExtra(rule, item, flags, kind)
+    if rule.Enabled ~= true then return false end
+    if has(rule.BlackList, itemId(item)) then return false end
+    if kind == "GargantuanPet" and not flags.gargantuan then return false end
+    if kind == "TitanicPet" and not flags.titanic then return false end
+    if kind == "HugePet" and not flags.huge then return false end
+    if kind == "ExclusivePet" and not (flags.pet and (flags.exclusiveLevel or 0) > 0 and not flags.huge and not flags.titanic and not flags.gargantuan) then return false end
+    if K.VARIANT_CLASSES[itemClassName(item)] then
+        if type(rule.Tier) == "number" and variantTier(flags) ~= rule.Tier then return false end
+    elseif type(rule.Tier) == "number" and itemTier(item) ~= rule.Tier then
+        return false
+    end
+    if rule.Shiny == true and not flags.shiny then return false end
+    if rule.Shiny == false and flags.shiny then return false end
+    return true
+end
+local function evaluateListing(listing)
+    local item = listing.Item
+    local price = tonumber(listing.DiamondCost) or math.huge
+    local rap = itemRap(item)
+    local flags = petFlags(item)
+    for _, entry in ipairs(F.config.Items) do
+        if matchesEntry(entry, item, flags) then
+            local ok, why = priceRule(entry, price, rap)
+            if ok then
+                local limit = tonumber(entry.MaxInInventory)
+                if limit and limit > 0 then
+                    local owned = ownedCount(item)
+                    if owned >= limit then return nil, string.format("you own %d, MaxInInventory is %d", owned, limit) end
+                end
+                return { rule = entry, source = "Items" }
+            end
+            return nil, why
+        end
+    end
+    local refused
+    for _, kind in ipairs({ "GargantuanPet", "TitanicPet", "HugePet", "ExclusivePet", "AnyItem" }) do
+        for _, rule in ipairs(extraRules(kind)) do
+            if matchesExtra(rule, item, flags, kind) then
+                local ok, why = priceRule(rule, price, rap)
+                if ok then return { rule = rule, source = kind } end
+                refused = kind .. ": " .. tostring(why)
+            end
+        end
+    end
+    for _, c in ipairs(customRules()) do
+        if itemClassName(item) == c.class and matchesExtra(c.rule, item, flags, "Custom") then
+            local ok, why = priceRule(c.rule, price, rap)
+            if ok then return { rule = c.rule, source = "CustomExtras." .. c.class } end
+            refused = "CustomExtras." .. c.class .. ": " .. tostring(why)
+        end
+    end
+    return nil, refused
+end
+
+local function boothEnv()
+    if V.boothEnv then return V.boothEnv end
+    if type(getsenv) ~= "function" then return nil end
+    local ok, env = pcall(getsenv, RS.Library.Client.BoothCmds)
+    if ok and type(env) == "table" then V.boothEnv = env end
+    return V.boothEnv
+end
+local function boothStates()
+    if V.boothStates then return V.boothStates end
+    local env = boothEnv()
+    if not (env and type(env.getState) == "function" and type(debug.getupvalues) == "function") then return nil end
+    local ok, ups = pcall(debug.getupvalues, env.getState)
+    if ok and type(ups) == "table" then
+        for _, u in pairs(ups) do
+            if type(u) == "table" then V.boothStates = u break end
+        end
+    end
+    return V.boothStates
+end
+local function boothModels()
+    if isfn(G.Signal, "Invoke") then
+        local models = gval(G.Signal.Invoke, "Booths_Get_Active")
+        if type(models) == "table" then return models end
+    end
+    return {}
+end
+local function boothsLoaded()
+    if not isfn(G.Signal, "Invoke") then return true end
+    return gval(G.Signal.Invoke, "Booths_IsLoaded") == true
+end
+
+local function hrp()
+    local c = LocalPlayer.Character
+    return c and c:FindFirstChild("HumanoidRootPart") or nil
+end
+local function goToBooth(boothId)
+    local model = boothModels()[boothId]
+    local c = LocalPlayer.Character
+    if not (model and c and hrp()) then return false end
+    local ok = pcall(function()
+        local pivot = model:GetPivot()
+        local stand = (pivot * CFrame.new(0, 0, -8)).Position + Vector3.new(0, 3, 0)
+        local look = (pivot * CFrame.new(0, 0, -12)).Position
+        c:PivotTo(CFrame.lookAt(stand, Vector3.new(pivot.Position.X, stand.Y, pivot.Position.Z)))
+    end)
+    if ok then task.wait(K.TELEPORT_WAIT) end
+    return ok
+end
+
+-- cart = { [listingUid] = units, ... }. One PromptPurchase2 call. With sequential = true the game buys the listings one
+-- after the other (the way its own UI buys a grouped slot); otherwise the whole cart goes to the server in one request.
+-- Returns ok, unitsBought, message.
+local function buyCart(seller, cart, sequential)
+    local env = boothEnv()
+    if not (env and type(env.PromptPurchase2) == "function") then return false, 0, "PromptPurchase2 unavailable" end
+    if not (G.Message and type(G.Message.New) == "function") then return false, 0, "Message module unavailable" end
+    local uids, units = {}, 0
+    for uid, n in pairs(cart) do
+        uids[#uids + 1] = uid
+        units += n
+    end
+    table.sort(uids)
+    if #uids == 0 then return false, 0, "empty cart" end
+    local captured = {}
+    local origNew = G.Message.New
+    G.Message.New = function(text, confirm, ...)
+        captured[#captured + 1] = tostring(text)
+        if confirm == true then return true end
+        return nil
+    end
+    local co = coroutine.create(env.PromptPurchase2)
+    if canSetIdentity then pcall(setthreadidentity, K.IDENTITY_GAME) end
+    local okResume, err = coroutine.resume(co, seller, cart, sequential and uids or nil)
+    if canSetIdentity then pcall(setthreadidentity, K.IDENTITY_EXEC) end
+    local t0 = os.clock()
+    local limit = 10 + (sequential and #uids * 1.5 or 0)
+    while coroutine.status(co) ~= "dead" and os.clock() - t0 < limit do task.wait(0.1) end
+    G.Message.New = origNew
+    V.lastBuyInfo = string.format("game messages: %s; thread %s after %.1fs", #captured > 0 and table.concat(captured, " | ") or "none", coroutine.status(co), os.clock() - t0)
+    if not okResume then return false, 0, tostring(err) end
+    local last = captured[#captured]
+    for _, text in ipairs(captured) do
+        if text:find("Purchase successful") then return true, units, text end
+        local got = tonumber(text:match("Bought (%d+) of %d+"))
+        if got then return got > 0, got, text end
+    end
+    return false, 0, last or "no response"
+end
+local function buyListing(seller, listingUid, quantity)
+    local ok, _, msg = buyCart(seller, { [listingUid] = math.max(1, math.floor(tonumber(quantity) or 1)) }, false)
+    return ok, msg
+end
+local function realError(msg)
+    return type(msg) == "string" and msg ~= "no response" and not msg:find("afford") and not msg:find("no longer") and not msg:find("left the game")
+end
+-- The server allows one listing id per purchase ("You can only buy one listing at a time!"), so a cart with several
+-- listing ids is bought one id after the other, each with its full unit count, without rescanning in between.
+-- Returns ok, unitsBought, message.
+local function buyLots(seller, cart)
+    local uids = {}
+    for uid in pairs(cart) do uids[#uids + 1] = uid end
+    table.sort(uids)
+    local units, lastMsg = 0, "empty cart"
+    for i, uid in ipairs(uids) do
+        if not state.alive then break end
+        if i > 5 then task.wait(1.05) end -- same pacing as the game's own quantity menu: no pause for the first five
+        local want = cart[uid]
+        local ok, n, msg = buyCart(seller, { [uid] = want }, false)
+        if not ok and i > 1 and realError(msg) then
+            task.wait(1.1)
+            ok, n, msg = buyCart(seller, { [uid] = want }, false)
+        end
+        if not ok and want > 1 and realError(msg) then
+            warnlog("purchase of %d units of one listing was refused (%s), retrying with 1", want, tostring(msg))
+            task.wait(K.BUY_COOLDOWN)
+            ok, n, msg = buyCart(seller, { [uid] = 1 }, false)
+        end
+        lastMsg = msg
+        if ok then
+            units += n
+        elseif type(msg) ~= "string" or msg == "no response" or msg:find("afford") or msg:find("left the game") or msg:find("booth is no longer") then
+            break
+        end
+    end
+    return units > 0, units, lastMsg
+end
+
+local function httpRequestFn()
+    if type(request) == "function" then return request end
+    if type(http_request) == "function" then return http_request end
+    if type(http) == "table" and type(http.request) == "function" then return http.request end
+    if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
+    return nil
+end
+-- A filled WebhookURL turns the webhook on (the Enable flag is only kept so old configs still load).
+local function webhookUrl()
+    local hook = F.config.Webhook
+    if type(hook) ~= "table" then return nil end
+    for _, candidate in ipairs({ hook.WebhookURL, hook.URL, hook.RankWebhookURL }) do
+        if type(candidate) == "string" and candidate:find("^https://") then return candidate end
+    end
+    return nil
+end
+-- "123456789" -> "<@123456789>", "@everyone"/"everyone" -> "@everyone", "@here" -> "@here", "<@...>" kept, "" -> no ping
+local function webhookPing()
+    local hook = F.config.Webhook
+    local raw = type(hook) == "table" and hook.DiscordID or nil
+    if raw == nil then return nil end
+    local text = tostring(raw):gsub("^%s+", ""):gsub("%s+$", "")
+    if text == "" then return nil end
+    local lower = text:lower()
+    if lower == "@everyone" or lower == "everyone" then return "@everyone" end
+    if lower == "@here" or lower == "here" then return "@here" end
+    if text:find("^<@") then return text end
+    local digits = text:match("^&(%d+)$")
+    if digits then return "<@&" .. digits .. ">" end
+    digits = text:match("^(%d+)$") or text:match("^<?@?(%d+)>?$")
+    if digits then return "<@" .. digits .. ">" end
+    return text
+end
+local function webhookPost(payload)
+    local url = webhookUrl()
+    local fn = httpRequestFn()
+    if not url then
+        logOnce("webhook", "webhook off: no WebhookURL in the config")
+        return false
+    end
+    if not fn then
+        logOnce("webhook", "webhook off: this executor has no request function")
+        return false
+    end
+    local ok, res = pcall(fn, { Url = url, Method = "POST", Headers = { ["Content-Type"] = "application/json" }, Body = HttpService:JSONEncode(payload) })
+    if not ok then
+        warnlog("webhook request failed: %s", tostring(res))
+        return false
+    end
+    local code = type(res) == "table" and tonumber(res.StatusCode) or nil
+    if code and code >= 400 then
+        warnlog("Discord returned status %s: %s", tostring(code), tostring(type(res) == "table" and res.Body or ""):sub(1, 200))
+        return false
+    end
+    return true
+end
+local function iconUrl(thumb)
+    local fn = httpRequestFn()
+    local assetId = type(thumb) == "string" and thumb:match("%d+") or nil
+    if not (fn and assetId) then return nil end
+    local api = string.format("https://thumbnails.roblox.com/v1/assets?assetIds=%s&size=420x420&format=Png&isCircular=false", assetId)
+    for attempt = 1, 2 do
+        local ok, res = pcall(fn, { Url = api, Method = "GET" })
+        if ok and type(res) == "table" and type(res.Body) == "string" then
+            local okJ, json = pcall(HttpService.JSONDecode, HttpService, res.Body)
+            local entry = okJ and type(json) == "table" and type(json.data) == "table" and json.data[1] or nil
+            if type(entry) == "table" and entry.state == "Completed" and type(entry.imageUrl) == "string" then return entry.imageUrl end
+        end
+        if attempt == 1 then task.wait(0.5) end
+    end
+    return nil
+end
+local function sendPurchaseWebhook(info)
+    if not webhookUrl() then return false end
+    local rap = info.rap
+    local unit = info.unit or info.price
+    local quantity = info.quantity or 1
+    local paidText = commas(info.price)
+    if quantity > 1 then paidText = string.format("%s (%s each)", commas(info.price), commas(unit)) end
+    local rapText, profitText = "unknown", "unknown"
+    if rap and rap > 0 then
+        rapText = quantity > 1 and string.format("%s (%s each)", commas(rap * quantity), commas(rap)) or commas(rap)
+        local diff = (rap - unit) * quantity
+        local pct = (rap - unit) / rap * 100
+        profitText = string.format("%s%s (%.2f%%)", diff < 0 and "-" or "", commas(math.abs(diff)), pct)
+    end
+    local lines = {
+        "📦 **Sniped Item Info:**",
+        string.format("**Item:** `%s (x%d)`", info.name, quantity),
+        string.format("**Paid:** `%s`", paidText),
+        string.format("**RAP:** `%s`", rapText),
+        string.format("**Profit:** `%s`", profitText),
+        "",
+        "🏆 **User Info:**",
+        string.format("**In Account:** ||`%s`||", LocalPlayer.Name), -- Discord spoiler: the name shows only when clicked
+        string.format("**Diamonds Left:** `%s`", commas(info.diamondsLeft)),
+        string.format("**In Inventory:** `%s`", tostring(info.inventory or "?")),
+    }
+    local cfgIcon = type(F.config.Webhook) == "table" and F.config.Webhook.IconURL or nil
+    local iconUrlValue = (type(cfgIcon) == "string" and cfgIcon:find("^https://") and cfgIcon) or (K.ICON_URL ~= "" and K.ICON_URL) or nil
+    local payload = {
+        username = "VyHub",
+        avatar_url = iconUrlValue,
+        content = webhookPing(),
+        allowed_mentions = { parse = { "users", "roles", "everyone" } },
+        embeds = { {
+            title = "🔍 You have sniped an item in Trading Plaza!",
+            description = table.concat(lines, "\n"),
+            color = 0xFF8C00,
+            footer = { text = "Booths Sniper (VyHub)", icon_url = iconUrlValue },
+            timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ", info.boughtAt or os.time()),
+        } },
+    }
+    local thumb = iconUrl(info.icon)
+    if thumb then payload.embeds[1].thumbnail = { url = thumb } end
+    return webhookPost(payload)
+end
+
+local function recordPurchase(listing, seller, source, quantity)
+    local item = listing.Item
+    local unit = tonumber(listing.DiamondCost) or 0
+    quantity = math.max(1, math.floor(tonumber(quantity) or 1))
+    local price = unit * quantity
+    local name = itemName(item)
+    local statKey = itemClassName(item) .. "|" .. tostring(itemStackKey(item))
+    local stack = V.stats.bought[statKey] or { name = name, count = 0, spent = 0 }
+    stack.count += quantity
+    stack.spent += price
+    stack.name = name
+    V.stats.bought[statKey] = stack
+    V.stats.totalBought += quantity
+    V.stats.totalSpent += price
+    state.purchases += quantity
+    state.spent += price
+    state.lastBuyAt = os.clock()
+    saveStats()
+    if quantity > 1 then
+        log("bought %dx %s for %s diamonds each, %s total (%s) from %s", quantity, name, commas(unit), commas(price), source, tostring(seller))
+        notify("Booth Sniper", string.format("Bought %dx %s for %s diamonds", quantity, name, shorten(price)), 6)
+    else
+        log("bought %s for %s diamonds (%s) from %s", name, commas(price), source, tostring(seller))
+        notify("Booth Sniper", string.format("Bought %s for %s diamonds", name, shorten(price)), 6)
+    end
+    -- Posted before the loop continues: a teleport right after a purchase would kill a background thread.
+    local boughtAt = os.time()
+    task.wait(0.5)
+    local okW, errW = pcall(sendPurchaseWebhook, { name = name, price = price, unit = unit, quantity = quantity, rap = itemRap(item), icon = itemIcon(item), diamondsLeft = diamonds(), seller = seller, statKey = statKey, inventory = ownedCount(item), boughtAt = boughtAt })
+    if not okW then warnlog("webhook error: %s", tostring(errW)) end
+end
+
+-- Listings of the same item at the same price in the same booth are one candidate (a booth slot showing "x2" is two
+-- listings of amount 1 for non-stackable items such as eggs and pets; stackable items are one listing with an amount).
+-- They are bought back to back in one scan, one request per listing id (the server refuses carts with several ids).
+V.checksLogged = {}
+V.checkCount = 0
+local function logCheck(uid, plr, st, listing, verdict)
+    if V.checksLogged[uid] then return end
+    V.checksLogged[uid] = true
+    V.checkCount += 1
+    if V.checkCount > K.CHECK_LOG_LIMIT then
+        if V.checkCount == K.CHECK_LOG_LIMIT + 1 then log("more listing checks in this server are not logged") end
+        return
+    end
+    log("check %s x%d in booth %s of %s at %s each: %s", itemName(listing.Item), listingAmount(listing), tostring(st.BoothID), plr.Name, commas(listing.DiamondCost), verdict)
+end
+local function candidates()
+    local states = boothStates()
+    local list, groups = {}, {}
+    local scan = { booths = 0, listings = 0, passed = 0, refused = 0 }
+    V.lastScan = scan
+    if type(states) ~= "table" then
+        logOnce("no-states", "cannot read the booths on this executor, nothing can be bought (getsenv %s, debug.getupvalues %s, booth script %s)", type(getsenv), type(debug.getupvalues), tostring(boothEnv() ~= nil))
+        return list
+    end
+    for plr, st in pairs(states) do
+        if plr ~= LocalPlayer and type(st) == "table" and type(st.Listings) == "table" then
+            scan.booths += 1
+            for uid, listing in pairs(st.Listings) do
+                if type(listing) == "table" and listing.Item then
+                    scan.listings += 1
+                    local match, why = evaluateListing(listing)
+                    if why then
+                        scan.refused += 1
+                        logCheck(uid, plr, st, listing, "skipped, " .. why)
+                    elseif match then
+                        scan.passed += 1
+                        logCheck(uid, plr, st, listing, "passes " .. tostring(match.source))
+                    end
+                    if match then
+                        local price = tonumber(listing.DiamondCost) or math.huge
+                        local key = tostring(st.PlayerID) .. "|" .. itemClassName(listing.Item) .. "|" .. tostring(itemStackKey(listing.Item)) .. "|" .. tostring(price)
+                        local g = groups[key]
+                        if not g then
+                            local rap = itemRap(listing.Item)
+                            g = { seller = st.PlayerID, sellerName = plr.Name, boothId = st.BoothID, uid = uid, key = key, listing = listing, price = price, amount = 0, lots = {}, rule = match.rule, ratio = rap and price / rap or 1, source = match.source }
+                            groups[key] = g
+                            list[#list + 1] = g
+                        end
+                        local n = listingAmount(listing)
+                        g.lots[#g.lots + 1] = { uid = uid, amount = n }
+                        g.amount += n
+                    end
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.ratio ~= b.ratio then return a.ratio < b.ratio end
+        return a.price < b.price
+    end)
+    return list
+end
+-- The listings of a candidate that are still in the booth right now, with their current amounts.
+local function liveLots(c)
+    local states = boothStates()
+    local lots = {}
+    if type(states) ~= "table" then return lots end
+    local cls, key = itemClassName(c.listing.Item), itemStackKey(c.listing.Item)
+    for _, st in pairs(states) do
+        if st.PlayerID == c.seller and type(st.Listings) == "table" then
+            for uid, listing in pairs(st.Listings) do
+                if type(listing) == "table" and listing.Item and (tonumber(listing.DiamondCost) or math.huge) == c.price and itemClassName(listing.Item) == cls and itemStackKey(listing.Item) == key then
+                    lots[#lots + 1] = { uid = uid, amount = listingAmount(listing) }
+                end
+            end
+        end
+    end
+    table.sort(lots, function(a, b) return a.uid < b.uid end)
+    return lots
+end
+local function lotsTotal(lots)
+    local n = 0
+    for _, lot in ipairs(lots) do n += lot.amount end
+    return n
+end
+-- How many units of this candidate to buy in one purchase: everything listed, capped by MaxInInventory and MinimumDiamonds.
+local function purchaseQuantity(c, lots)
+    local item = c.listing.Item
+    local name = itemName(item)
+    local qty = lots and lotsTotal(lots) or c.amount
+    if qty < 1 then return 0, name .. " is no longer listed" end
+    local limit = c.source == "Items" and tonumber(c.rule and c.rule.MaxInInventory) or nil
+    if limit and limit > 0 then
+        local owned = ownedCount(item)
+        if owned >= limit then return 0, string.format("skipping %s: already own %d (max in inventory %d)", name, owned, limit) end
+        qty = math.min(qty, limit - owned)
+    end
+    local budget = diamonds() - (tonumber(F.config.MinimumDiamonds) or 0)
+    local affordable = c.price > 0 and math.floor(budget / c.price) or qty
+    if affordable < 1 then
+        return 0, string.format("skipping %s: would leave %s diamonds (minimum %s)", name, shorten(diamonds() - c.price), shorten(F.config.MinimumDiamonds))
+    end
+    return math.max(1, math.floor(math.min(qty, affordable)))
+end
+-- Spread qty over the listings: { [uid] = units }, and how many listings that touches.
+local function buildCart(lots, qty)
+    local cart, count, remaining = {}, 0, qty
+    for _, lot in ipairs(lots) do
+        if remaining <= 0 then break end
+        local take = math.min(lot.amount, remaining)
+        cart[lot.uid] = take
+        remaining -= take
+        count += 1
+    end
+    return cart, count
+end
+local function scanAndBuy()
+    state.scans += 1
+    local list = candidates()
+    local scan = V.lastScan
+    local summary = string.format("scan: %d booths, %d listings, %d pass your rules, %d match a rule but are skipped", scan.booths, scan.listings, scan.passed, scan.refused)
+    if summary ~= V.lastScanSummary then
+        V.lastScanSummary = summary
+        log(summary)
+    end
+    if #list == 0 then
+        state.status = string.format("scanned %d booths, nothing matches", (function() local n = 0 for _ in pairs(boothStates() or {}) do n += 1 end return n end)())
+        return 0
+    end
+    local bought = 0
+    for _, c in ipairs(list) do
+        if not state.alive then break end
+        local lots = liveLots(c)
+        if #lots > 0 then
+            local qty, why = purchaseQuantity(c, lots)
+            if qty < 1 then
+                state.status = why
+                if not V.skipLogged[c.key] then
+                    V.skipLogged[c.key] = true
+                    log(state.status)
+                end
+            else
+                local name = itemName(c.listing.Item)
+                local cart, lotCount = buildCart(lots, qty)
+                if qty > 1 then
+                    state.status = string.format("buying %dx %s (%d listing%s) for %s each, %s total, from %s", qty, name, lotCount, lotCount == 1 and "" or "s", shorten(c.price), shorten(c.price * qty), c.sellerName)
+                else
+                    state.status = string.format("buying %s for %s from %s", name, shorten(c.price), c.sellerName)
+                end
+                log(state.status)
+                if not goToBooth(c.boothId) then log("could not move to booth %s, trying the purchase from here", tostring(c.boothId)) end
+                V.lastBuyInfo = nil
+                local ok, units, msg = buyLots(c.seller, cart)
+                if ok then
+                    bought += 1
+                    recordPurchase(c.listing, c.sellerName, c.source, units)
+                    if units < qty then warnlog("bought %d of %d %s: %s", units, qty, name, tostring(msg)) end
+                else
+                    warnlog("purchase of %s failed: %s (%s)", name, tostring(msg), tostring(V.lastBuyInfo or "the purchase never started"))
+                end
+                task.wait(K.BUY_COOLDOWN)
+            end
+        end
+    end
+    return bought
+end
+
+local function listedHere(variant)
+    local states = boothStates()
+    if type(states) ~= "table" then return nil end
+    local cheapest
+    for plr, st in pairs(states) do
+        if plr ~= LocalPlayer and type(st.Listings) == "table" then
+            for _, listing in pairs(st.Listings) do
+                if listing.Item and itemClassName(listing.Item) == variant.class and itemStackKey(listing.Item) == variant.key then
+                    if not cheapest or (tonumber(listing.DiamondCost) or math.huge) < (tonumber(cheapest.DiamondCost) or math.huge) then cheapest = listing end
+                end
+            end
+        end
+    end
+    return cheapest
+end
+-- The autoexec file that holds this sniper's config (it also carries the key and the loader line), if any.
+local function findAutoexecFile()
+    if V.autoexecFile ~= nil then return V.autoexecFile or nil end
+    V.autoexecFile = false
+    if type(listfiles) ~= "function" or type(readfile) ~= "function" then return nil end
+    for _, folder in ipairs({ "autoexec", "autoexecute", "AutoExec", "autoexecs" }) do
+        local ok, files = pcall(listfiles, folder)
+        if ok and type(files) == "table" then
+            for _, path in ipairs(files) do
+                local okR, body = pcall(readfile, path)
+                if okR and type(body) == "string" and (body:find("VyHubPS99Combined", 1, true) or body:find("VyBoothSniperConfig", 1, true)) then
+                    V.autoexecFile = path
+                    return path
+                end
+            end
+        end
+    end
+    return nil
+end
+local function isLoaderLink(v) return type(v) == "string" and v:find("^https?://") ~= nil and not v:find("%%LINK%%") end
+local function resolveQueueFn()
+    if type(queue_on_teleport) == "function" then return queue_on_teleport end
+    for _, fn in ipairs({ genv.queue_on_teleport, genv.queueonteleport, type(genv.syn) == "table" and genv.syn.queue_on_teleport or nil, type(genv.fluxus) == "table" and genv.fluxus.queue_on_teleport or nil }) do
+        if type(fn) == "function" then return fn end
+    end
+    return nil
+end
+local function findLocalRunFile()
+    if type(isfile) ~= "function" then return nil end
+    for _, path in ipairs({ "VYHUB_PS99_Combined.lua", "VYHUB_PS99_Combined.luau", K.RUN_FILE, "VY_BoothSniper.lua" }) do
+        local ok, exists = pcall(isfile, path)
+        if ok and exists then return path end
+    end
+    return nil
+end
+local function rememberLoader()
+    local candidate = isLoaderLink(genv.VyBoothSniperLoader) and genv.VyBoothSniperLoader
+        or (isLoaderLink(genv.VyHubCombinedLoader) and genv.VyHubCombinedLoader)
+        or nil
+    if candidate then
+        writeJson(K.LOADER_FILE, { loader = candidate, key = type(script_key) == "string" and script_key or "" })
+        return candidate
+    end
+    local saved = readJson(K.LOADER_FILE)
+    if type(saved) == "table" and isLoaderLink(saved.loader) then
+        genv.VyBoothSniperLoader = saved.loader
+        if type(script_key) ~= "string" and type(saved.key) == "string" and saved.key ~= "" then script_key = saved.key end
+        return saved.loader
+    end
+    return nil
+end
+local function queueSelf()
+    local qfn = resolveQueueFn()
+    if type(qfn) ~= "function" then warnlog("queue_on_teleport is missing, the sniper cannot restart itself after a teleport") return end
+    local loader = rememberLoader()
+    local hosted = isLoaderLink(loader)
+    local autoexec = findAutoexecFile()
+    local localFile = findLocalRunFile()
+    if not hosted and not autoexec and not localFile then
+        warnlog("no loader link, no autoexec file and no local copy: the sniper cannot restart after a teleport, execute it again when you land")
+        return
+    end
+    log("restart after teleport queued (%s)", hosted and "loader link" or autoexec and "autoexec file" or ("local file: " .. tostring(localFile)))
+    local key = type(script_key) == "string" and script_key or ""
+    local chunk = string.format([[
+print("[VY BoothSniper] restarting after the teleport (queued copy)")
+if not game:IsLoaded() then game.Loaded:Wait() end
+while not game:GetService("Players").LocalPlayer do task.wait(0.2) end
+task.wait(3)
+getgenv().VyHubPS99BoothAutoResume = true
+local src, lastErr
+if %s then
+    script_key = %q
+    getgenv().VyBoothSniperLoader = %q
+    for attempt = 1, 6 do
+        local ok, body = pcall(game.HttpGet, game, %q)
+        if ok and type(body) == "string" and #body > 50 then src = body break end
+        lastErr = ok and ("empty answer (" .. tostring(type(body) == "string" and #body or body) .. ")") or tostring(body)
+        warn("[VY BoothSniper] loader attempt " .. attempt .. " of 6 failed after the teleport: " .. lastErr)
+        task.wait(4)
+    end
+end
+local autoexec = %q
+if not src and autoexec ~= "" and type(isfile) == "function" and isfile(autoexec) then src = readfile(autoexec) print("[VY BoothSniper] re-running the autoexec file after the teleport") end
+local localFile = %q
+if not src and localFile ~= "" and type(isfile) == "function" and isfile(localFile) then src = readfile(localFile) print("[VY BoothSniper] using the local file after the teleport: " .. localFile) end
+if not src and type(isfile) == "function" and isfile(%q) then src = readfile(%q) print("[VY BoothSniper] using fallback file after the teleport") end
+if src then
+    local f, err = loadstring(src)
+    if f then f() else warn("[VY BoothSniper] could not compile the script after the teleport: " .. tostring(err)) end
+else
+    warn("[VY BoothSniper] could not restart after the teleport (" .. tostring(lastErr or "no loader link, no autoexec file and no local copy") .. "), execute the script again")
+end
+]], hosted and "true" or "false", key, tostring(loader), tostring(loader), autoexec or "", localFile or "", K.RUN_FILE, K.RUN_FILE)
+    pcall(qfn, chunk)
+end
+-- Some executors and autoexec scripts (seen with Isaeva 2.6.2) hook every teleport call, read the data table and
+-- silently drop the teleport unless it carries their fields (PlaceId, RestorePosition...). The data table carries
+-- those, and the teleport is tried several ways in turn, each given K.TELEPORT_ATTEMPT_WAIT seconds to take effect.
+-- Only the fields the game's terminal teleport uses (IsTerminalTeleport, TargetBoothId, TerminalStackKey,
+-- TerminalClassName): PlaceId / RestorePosition / InsideInstance belong to the game's own server migration and would
+-- make it restore your old position instead of placing you at the booth.
+local function fillTeleportData(data, placeId, jobId)
+    data = data or {}
+    data.VyBoothSniper = true
+    return data
+end
+-- A plaza server other than this one from the game's own server list, if the list exposes job ids.
+local function otherPlazaServer(placeId)
+    if not isfn(G.TradingPlazaCmds, "GetAvailable") then return nil end
+    local entries = gval(G.TradingPlazaCmds.GetAvailable)
+    if type(entries) ~= "table" then return nil end
+    local found = {}
+    for _, entry in pairs(entries) do
+        if type(entry) == "table" and (entry.PlaceId == nil or entry.PlaceId == placeId) then
+            for _, field in ipairs({ "JobId", "jobId", "job_id", "ServerId", "Id", "id" }) do
+                local v = entry[field]
+                if type(v) == "string" and #v >= 30 and v ~= game.JobId then found[#found + 1] = v end
+            end
+        end
+    end
+    if #found == 0 then return nil end
+    return found[math.random(#found)]
+end
+local function teleportAttempts(placeId, jobId, data)
+    local function options()
+        local opts = Instance.new("TeleportOptions")
+        if jobId then opts.ServerInstanceId = jobId end
+        opts:SetTeleportData(data)
+        return opts
+    end
+    -- The data-carrying call goes first: when the executor allows it (Potassium) the game reads the booth id from the
+    -- teleport data and you spawn right in front of the booth. Executors that keep a plain client identity (Isaeva)
+    -- reject it at once with "must be called from a Server", which costs nothing: the bare call runs right after,
+    -- and the sniper moves you to the booth itself after landing. TeleportAsync is server-only and stays last.
+    local list = {}
+    if jobId then
+        list[#list + 1] = { "TeleportToPlaceInstance (with data)", function() TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer, nil, data) end }
+        list[#list + 1] = { "TeleportToPlaceInstance", function() TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer) end }
+    else
+        list[#list + 1] = { "Teleport (with data)", function() TeleportService:Teleport(placeId, LocalPlayer, data) end }
+        list[#list + 1] = { "Teleport", function() TeleportService:Teleport(placeId) end }
+        -- a plain Teleport to the place you are already in can land you back in the same server; the game's own
+        -- plaza server list gives a different server to aim at with the instance teleport that is known to work
+        local other = otherPlazaServer(placeId)
+        if other then list[#list + 1] = { "TeleportToPlaceInstance (" .. string.sub(other, 1, 8) .. ")", function() TeleportService:TeleportToPlaceInstance(placeId, other, LocalPlayer) end } end
+    end
+    list[#list + 1] = { "TeleportAsync", function() TeleportService:TeleportAsync(placeId, { LocalPlayer }, options()) end }
+    return list
+end
+local function finalTeleportFailure(msg)
+    if type(msg) ~= "string" then return false end
+    for _, word in ipairs({ "GameEnded", "GameNotFound", "GameFull", "Unauthorized", "Flooded", "IsTeleportingToIncompatible" }) do
+        if msg:find(word, 1, true) then return true end
+    end
+    return false
+end
+-- Counts failed teleports in a row; after K.TELEPORT_FAIL_LIMIT (or at once when Roblox says "Flooded") teleporting is
+-- paused for K.TELEPORT_PAUSE seconds while scanning and buying in this server continue.
+local function noteTeleportFailure(reason)
+    V.teleportFails += 1
+    local flooded = type(reason) == "string" and reason:find("Flooded", 1, true) ~= nil
+    if flooded or V.teleportFails >= K.TELEPORT_FAIL_LIMIT then
+        V.teleportPauseUntil = os.clock() + K.TELEPORT_PAUSE
+        V.teleportFails = 0
+        warnlog("%s, pausing teleports for %d minutes (still scanning and buying here)", flooded and "Roblox is rate limiting teleports" or K.TELEPORT_FAIL_LIMIT .. " teleports failed in a row", math.floor(K.TELEPORT_PAUSE / 60))
+    end
+end
+-- Whether a teleport is allowed right now: not too soon after landing, and not during a failure pause.
+local function teleportAllowed()
+    local sinceBoot = os.clock() - V.bootClock
+    local minStay = tonumber(F.config.ServerHop and F.config.ServerHop.MinStay) or K.MIN_STAY
+    if sinceBoot < minStay then return false, string.format("staying here %ds more before the next teleport", math.ceil(minStay - sinceBoot)) end
+    if os.clock() < V.teleportPauseUntil then return false, string.format("teleports paused for %ds more after repeated failures", math.ceil(V.teleportPauseUntil - os.clock())) end
+    return true
+end
+-- Returns only when no attempt moved the player: false, reasons. A successful teleport ends the script.
+local function teleportToServer(placeId, jobId, data)
+    data = fillTeleportData(data, placeId, jobId)
+    -- the target goes to a file as well, since the bare teleport carries no data for the arrival side
+    local okT = pcall(writeJson, K.TARGET_FILE, { PlaceId = placeId, JobId = jobId, TargetBoothId = data.TargetBoothId, TerminalStackKey = data.TerminalStackKey, TerminalClassName = data.TerminalClassName, At = os.time() })
+    if not okT then warnlog("could not write %s", K.TARGET_FILE) end
+    local reasons = {}
+    local attempts = teleportAttempts(placeId, jobId, data)
+    for i, attempt in ipairs(attempts) do
+        if not state.alive then return false, "stopped" end
+        V.lastTeleportFail = nil
+        -- plain pcall on purpose: the call runs at the executor's own identity, which is where the bare teleport calls
+        -- were verified to work on Isaeva; gcall would lower it to a LocalScript's
+        local ok, err = pcall(attempt[2])
+        if ok then
+            log("teleport via %s sent, waiting up to %ds", attempt[1], K.TELEPORT_ATTEMPT_WAIT)
+            local t0 = os.clock()
+            while state.alive and os.clock() - t0 < K.TELEPORT_ATTEMPT_WAIT and not V.lastTeleportFail do task.wait(1) end
+            reasons[#reasons + 1] = attempt[1] .. ": " .. tostring(V.lastTeleportFail or "nothing happened after " .. K.TELEPORT_ATTEMPT_WAIT .. "s")
+            -- Roblox answered about the target itself (server gone, full, not allowed, or too many teleports):
+            -- another call style would get the same answer, so stop here instead of hammering it
+            if finalTeleportFailure(V.lastTeleportFail) then break end
+        else
+            reasons[#reasons + 1] = attempt[1] .. ": " .. tostring(err)
+            if i < #attempts then log("teleport via %s is not allowed on this executor (%s), using %s", attempt[1], tostring(err), attempts[i + 1][1]) end
+        end
+        if ok and i < #attempts and state.alive then log("teleport via %s did not work, trying %s", attempt[1], attempts[i + 1][1]) end
+    end
+    noteTeleportFailure(reasons[#reasons])
+    return false, table.concat(reasons, " / ")
+end
+local function teleportToResult(res, variant)
+    if type(res) ~= "table" or not res.job_id or not res.place_id then return false end
+    if res.job_id == game.JobId then return false end
+    if not isAllowedPlazaPlace(res.place_id) then return false end
+    local seen = tonumber(V.stats.visited[res.job_id])
+    if seen and os.time() - seen < K.REVISIT_SECONDS then
+        logOnce("visited-" .. res.job_id, "%s is in a server visited %d minutes ago, skipping it for now", itemName(variant.item), math.floor((os.time() - seen) / 60))
+        return false
+    end
+    V.stats.visited[res.job_id] = os.time()
+    saveStats()
+    state.teleporting = true
+    state.status = string.format("found %s in another server, teleporting", itemName(variant.item))
+    log(state.status)
+    notify("Booth Sniper", "Found " .. itemName(variant.item) .. ", teleporting", 5)
+    queueSelf()
+    local data = { IsTerminalTeleport = true, TargetBoothId = res.booth, TerminalStackKey = variant.key, TerminalClassName = variant.class }
+    local _, why = teleportToServer(res.place_id, res.job_id, data)
+    state.teleporting = false
+    warnlog("teleport to %s did not happen (%s), continuing here", string.sub(res.job_id, 1, 8), tostring(why))
+    return false
+end
+local function searchCycle()
+    if not (F.config.Search and F.config.Search.Enabled ~= false) then return false end
+    local delay = math.max(1, tonumber(F.config.Search.Delay) or 3)
+    local count = 0
+    for _, entry in ipairs(F.config.Items) do
+        if not state.alive or state.teleporting then return false end
+        if type(entry) == "table" and type(entry.Class) == "string" and type(entry.Item) == "string" then
+            local limit = tonumber(entry.MaxInInventory)
+            local skip = false
+            if limit and limit > 0 then
+                local base = buildItem(entry.Class, entry.Item, type(entry.Tier) == "number" and entry.Tier or 0, entry.Shiny == true)
+                if base and ownedCount(base) >= limit then skip = true end
+            end
+            if not skip then
+                for _, variant in ipairs(searchVariants(entry)) do
+                    if count >= K.MAX_SEARCH_PER_CYCLE then return false end
+                    local here = listedHere(variant)
+                    if here then
+                        local _, whyNot = evaluateListing(here)
+                        logOnce("here-" .. variant.key, "%s is listed in this server from %s diamonds but was not bought (%s), searching other servers", itemName(variant.item), commas(here.DiamondCost), tostring(whyNot or "see the check and purchase lines above"))
+                        state.status = itemName(variant.item) .. " is listed here, searching other servers"
+                    end
+                    count += 1
+                    state.searches += 1
+                    state.status = "searching " .. itemName(variant.item)
+                    local ok, res, reason = netInvoke("TradingTerminal_Search", variant.class, variant.key, nil, false)
+                    if ok and type(res) == "table" then
+                        if res.job_id == game.JobId then
+                            logOnce("same-" .. variant.key, "the terminal points at this server for %s", itemName(variant.item))
+                        elseif teleportToResult(res, variant) then
+                            return true
+                        end
+                    elseif ok and reason then
+                        logOnce("search-" .. variant.key, "search %s: %s", itemName(variant.item), tostring(reason))
+                    end
+                    task.wait(delay)
+                end
+            end
+        end
+    end
+    return false
+end
+local function preferredPlazaPlace()
+    local hop = F.config.ServerHop
+    local choice = tostring(type(hop) == "table" and hop.Type or "Both")
+    local place = K.PLACES.Normal
+    if choice == "Pro" then place = K.PLACES.Pro end
+    if choice == "Both" and math.random() < 0.5 then place = K.PLACES.Pro end
+    if place == K.PLACES.Pro and isfn(G.TradingPlazaCmds, "GetAvailable") then
+        local okPro = false
+        for _, entry in ipairs(gval(G.TradingPlazaCmds.GetAvailable) or {}) do
+            if entry.PlaceId == K.PLACES.Pro then okPro = true end
+        end
+        if not okPro then place = K.PLACES.Normal end
+    end
+    return place
+end
+
+local function isAllowedPlazaPlace(placeId)
+    local hop = F.config.ServerHop
+    local choice = tostring(type(hop) == "table" and hop.Type or "Both")
+    if choice == "Normal" then return placeId == K.PLACES.Normal end
+    if choice == "Pro" then return placeId == K.PLACES.Pro end
+    return true
+end
+
+local function serverHop(force)
+    local hop = F.config.ServerHop
+    if not force and not (type(hop) == "table" and hop.Enabled == true) then return false end
+    local place = preferredPlazaPlace()
+    state.teleporting = true
+    state.status = "server hopping"
+    log("server hopping to place %d", place)
+    queueSelf()
+    local _, why = teleportToServer(place, nil, { VyBoothSniperHop = true })
+    state.teleporting = false
+    state.idleCycles = 0
+    warnlog("server hop did not happen (%s), continuing here", tostring(why))
+    return false
+end
+
+local function travelToPlaza()
+    queueSelf()
+    local hop = F.config.ServerHop
+    local choice = tostring(type(hop) == "table" and hop.Type or "Both")
+    if choice == "Pro" then
+        local targetPlace = preferredPlazaPlace()
+        state.status = "teleporting to Pro Plaza"
+        log(state.status)
+        teleportToServer(targetPlace, nil, { VyBoothSniperHop = true })
+        return true
+    end
+    if choice ~= "Normal" and isfn(G.TradingPlazaCmds, "RequestTradingPlaza") then
+        state.status = "traveling to the Trading Plaza"
+        log(state.status)
+        gcall(G.TradingPlazaCmds.RequestTradingPlaza)
+        task.wait(12)
+    end
+    if state.alive and not inPlaza() then
+        local targetPlace = preferredPlazaPlace()
+        state.status = "teleporting to Trading Plaza"
+        log(state.status)
+        teleportToServer(targetPlace, nil, { VyBoothSniperHop = true })
+    end
+    return true
+end
+
+local function mainLoop()
+    if not inPlaza() then
+        log("not in the Trading Plaza (place %d)", game.PlaceId)
+        travelToPlaza()
+        return
+    end
+    local t0 = os.clock()
+    while state.alive and not boothsLoaded() and os.clock() - t0 < 60 do task.wait(0.5) end
+    while state.alive and not (isfn(G.Save, "Get") and gval(G.Save.Get)) and os.clock() - t0 < 60 do task.wait(0.5) end
+    task.wait(2)
+    local env = boothEnv()
+    log("purchase support: getsenv %s, debug.getupvalues %s, setthreadidentity %s, PromptPurchase2 %s, booth list %s", type(getsenv), type(debug.getupvalues), tostring(canSetIdentity), tostring(env ~= nil and type(env.PromptPurchase2) == "function"), tostring(type(boothStates()) == "table"))
+    local tpData = gval(function() return TeleportService:GetLocalPlayerTeleportData() end)
+    local gamePlacedYou = type(tpData) == "table" and tpData.IsTerminalTeleport == true -- the game spawns you at the booth itself in that case
+    if not gamePlacedYou then
+        local target = readJson(K.TARGET_FILE)
+        if type(target) == "table" and target.JobId == game.JobId and os.time() - (tonumber(target.At) or 0) < 600 then tpData = target end
+    end
+    if type(tpData) == "table" and tpData.TerminalStackKey then
+        log("arrived from a terminal search (booth %s, %s)%s", tostring(tpData.TargetBoothId), tostring(tpData.TerminalStackKey), gamePlacedYou and ", spawned at the booth" or "")
+        local boothId = tpData.TargetBoothId
+        if boothId ~= nil and not gamePlacedYou then
+            -- the game moves you in front of the booth only when the teleport data carries it, which Isaeva does not
+            -- allow, so the sniper does it itself; the booth models and the character can take a few seconds to appear
+            local moved, t1 = false, os.clock()
+            while state.alive and not moved and os.clock() - t1 < 20 do
+                moved = goToBooth(boothId) or goToBooth(tonumber(boothId)) or goToBooth(tostring(boothId))
+                if not moved then task.wait(1) end
+            end
+            if moved then log("standing in front of booth %s", tostring(boothId)) else warnlog("booth %s is not in this server any more (seller left or closed it)", tostring(boothId)) end
+        end
+        pcall(delfile, K.TARGET_FILE)
+        local variant = { class = tpData.TerminalClassName, key = tpData.TerminalStackKey }
+        local here, t2 = listedHere(variant), os.clock()
+        while state.alive and not here and os.clock() - t2 < K.TARGET_WAIT do
+            task.wait(0.5)
+            here = listedHere(variant)
+        end
+        if here then
+            local match, whyNot = evaluateListing(here)
+            log("the item the terminal found is here from %s diamonds: %s", commas(here.DiamondCost), match and "passes your rules, buying" or ("not buying, " .. tostring(whyNot or "no rule matches it")))
+        else
+            warnlog("the item the terminal found is not listed here any more (sold, or the seller left)")
+        end
+    end
+    local cycles = 0
+    while state.alive do
+        if not state.teleporting then
+            local bought = scanAndBuy()
+            if bought > 0 then
+                state.idleCycles = 0
+            else
+                local allowed, why = teleportAllowed()
+                if allowed then
+                    local hopped = searchCycle()
+                    if hopped then return end
+                    state.idleCycles += 1
+                    local idleLimit = tonumber(F.config.ServerHop and F.config.ServerHop.IdleCycles) or 2
+                    if state.idleCycles >= idleLimit then
+                        if F.config.ServerHop and F.config.ServerHop.Enabled == true then
+                            log("nothing bought after %d scans (IdleCycles %d), stayed %ds (MinStay %s)", state.idleCycles, idleLimit, math.floor(os.clock() - V.bootClock), tostring(F.config.ServerHop.MinStay or K.MIN_STAY))
+                        end
+                        if serverHop() then return end
+                    end
+                else
+                    state.status = why
+                    logOnce("tp-wait-" .. math.floor(os.clock() / 60), "%s", why)
+                end
+            end
+        end
+        cycles += 1
+        task.wait(K.SCAN_INTERVAL)
+    end
+end
+
+genv.VyBoothSniper = {
+    Stop = function()
+        if not state.alive then return end
+        state.alive = false
+        for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+        connections = {}
+        log("stopped")
+    end,
+    State = state,
+    Config = F.config,
+    Stats = V.stats,
+    Debug = { serverHop = serverHop, travelToPlaza = travelToPlaza, teleportAllowed = teleportAllowed, finalTeleportFailure = finalTeleportFailure, otherPlazaServer = otherPlazaServer, teleportToServer = teleportToServer, fillTeleportData = fillTeleportData, ownedCount = ownedCount, saveCount = saveCount, webhookUrl = webhookUrl, webhookPing = webhookPing, candidates = candidates, purchaseQuantity = purchaseQuantity, listingAmount = listingAmount, liveLots = liveLots, buildCart = buildCart, buyCart = buyCart, buyLots = buyLots, scanAndBuy = scanAndBuy, searchCycle = searchCycle, searchVariants = searchVariants, evaluateListing = evaluateListing, buildItem = buildItem, boothStates = boothStates, goToBooth = goToBooth, buyListing = buyListing, diamonds = diamonds, webhookPost = webhookPost, sendPurchaseWebhook = sendPurchaseWebhook, loadConfig = loadConfig },
+}
+
+do
+    local items = 0
+    for _ in ipairs(F.config.Items) do items += 1 end
+    local extras = 0
+    for _, kind in ipairs({ "GargantuanPet", "TitanicPet", "HugePet", "ExclusivePet", "AnyItem" }) do
+        for _, r in ipairs(extraRules(kind)) do if r.Enabled == true then extras += 1 end end
+    end
+    pcall(rememberLoader) -- save the loader link as soon as a panel-config run provides it
+    local custom = 0
+    for _, c in ipairs(customRules()) do if c.rule.Enabled == true then custom += 1 end end
+    log("loaded v%s (config from %s: %d items, %d extras on, %d custom on, minimum %s diamonds, webhook %s, hop %s)", K.VERSION, tostring(V.configSource), items, extras, custom, shorten(F.config.MinimumDiamonds), tostring(webhookUrl() ~= nil), tostring(F.config.ServerHop and F.config.ServerHop.Enabled == true))
+    if items == 0 and extras == 0 and custom == 0 then
+        warnlog("no items or extras configured; set getgenv().VyBoothSniperConfig before running")
+    end
+    notify("VY HUB", "Booth Sniper loaded (" .. items .. " items, " .. extras .. " extras)", 6)
+end
+
+task.spawn(function()
+    local ok, err = pcall(mainLoop)
+    if not ok then warnlog("main loop error: %s", tostring(err)) end
+end)
+]===]
 
 local WORLD_BY_PLACE_ID = {
     [8737899170] = 1,
@@ -28,12 +1449,19 @@ local WORLD_BY_PLACE_ID = {
     [17503543197] = 3,
     [140403681187145] = 4,
 }
+local TRADING_PLAZA_PLACE_IDS = {
+    [15502339080] = true,
+    [15588442388] = true,
+}
 local CURRENT_WORLD = WORLD_BY_PLACE_ID[game.PlaceId]
+local IS_TRADING_PLAZA = TRADING_PLAZA_PLACE_IDS[game.PlaceId] == true
 
 local state = {
     alive = true,
     antiAfk = true,
     gumballLoaded = false,
+    boothLoaded = false,
+    activeModule = nil,
     lastStatus = "Starting",
 }
 
@@ -43,24 +1471,10 @@ local function track(c)
     return c
 end
 
-local function notify(title, text, duration)
-    if os.clock() - lastNotificationAt < 1 then return end
-    lastNotificationAt = os.clock()
-    if genv.Library and type(genv.Library.Notification) == "function" then
-        pcall(function() genv.Library:Notification(title, text, duration or 5) end)
-        return
-    end
-    pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "VY HUB | " .. tostring(title),
-            Text = tostring(text),
-            Duration = duration or 5,
-        })
-    end)
-end
+local function notify() end
 
 local function readSource(fileName, url)
-    if type(isfile) == "function" and type(readfile) == "function" then
+    if type(fileName) == "string" and fileName ~= "" and type(isfile) == "function" and type(readfile) == "function" then
         local ok, exists = pcall(isfile, fileName)
         if ok and exists then
             local okRead, src = pcall(readfile, fileName)
@@ -108,20 +1522,16 @@ local function runSource(fileName, url, label)
     end
     if not src then src, sourceKind = readSource(nil, url) end
     if not src then
-        notify("Loader", label .. " source not found. Set its URL or place the file in the executor workspace.", 8)
         return false, "source missing"
     end
     local chunk, compileError = loadstring(src)
     if type(chunk) ~= "function" then
-        notify("Loader", label .. " compile failed: " .. tostring(compileError), 8)
         return false, compileError
     end
     local ok, err = pcall(chunk)
     if not ok then
-        notify("Loader", label .. " failed: " .. tostring(err), 8)
         return false, err
     end
-    notify("Loader", label .. " loaded from " .. sourceKind, 4)
     return true
 end
 
@@ -132,6 +1542,24 @@ local function stopModule(key)
     end
 end
 
+local function ensureQueueOnTeleport()
+    if type(queue_on_teleport) == "function" then return true end
+    local candidates = {
+        genv.queueonteleport,
+        genv.queue_on_teleport,
+        type(genv.syn) == "table" and genv.syn.queue_on_teleport or nil,
+        type(genv.fluxus) == "table" and genv.fluxus.queue_on_teleport or nil,
+    }
+    for _, candidate in ipairs(candidates) do
+        if type(candidate) == "function" then
+            genv.queue_on_teleport = candidate
+            queue_on_teleport = candidate
+            return true
+        end
+    end
+    return false
+end
+
 local function startGumball()
     local current = genv.VyGumballRush
     if type(current) ~= "table" or (current.State and current.State.alive == false) then
@@ -139,10 +1567,9 @@ local function startGumball()
         if not ok then return false end
     end
     state.gumballLoaded = type(genv.VyGumballRush) == "table"
+    state.activeModule = "Gumball Rush"
     return state.gumballLoaded
 end
-
-
 
 local KEY_CHOICES = { "1", "10", "100" }
 local KEY_CONFIG = {
@@ -290,8 +1717,6 @@ local function setWheelEnabled(key, enabled)
         wheelWorkers[key] = nil
     end)
 end
-
-
 
 local FRUIT_ENTRIES = {
     { Key = "AppleNormal", Label = "Apple", Item = "Apple", Shiny = false, Sample = "d95da0cbe91e449185ad81cad5a24786" },
@@ -447,14 +1872,489 @@ local function parseKeywords(text)
     return output
 end
 
+local BOOTH_CLASSES = {
+    "Pet", "Egg", "Enchant", "Charm", "Card", "Potion", "Ultimate",
+    "Lootbox", "Misc", "Consumable", "Hoverboard", "Booth", "XPPotion", "Fruit", "Tool",
+}
+local BOOTH_EXTRA_KINDS = { "GargantuanPet", "TitanicPet", "HugePet", "ExclusivePet", "AnyItem" }
+
+local function parseNumberInput(text)
+    local s = tostring(text or ""):gsub(",", ""):gsub("%s+", "")
+    if s == "" then return nil end
+    local num, suffix = s:match("^([%-]?%d*%.?%d+)([kKmMbBtT]?)$")
+    local value = tonumber(num)
+    if not value then return nil end
+    local mult = ({ k = 1e3, m = 1e6, b = 1e9, t = 1e12 })[suffix:lower()] or 1
+    return value * mult
+end
+
+local BOOTH_PET_TIERS = { "Any", "0 (Normal)", "1 (Golden)", "2 (Rainbow)" }
+local BOOTH_ALL_TIERS = {
+    "Any", "0 (Normal)", "1 (Golden / Tier I)", "2 (Rainbow / Tier II)",
+    "Tier 3", "Tier 4", "Tier 5", "Tier 6", "Tier 7", "Tier 8", "Tier 9", "Tier 10",
+}
+
+local function parseTierDropdown(text, isPetOnly)
+    local s = tostring(text or "")
+    if s == "" or s == "Any" then return nil end
+    local leading = s:match("^(%d+)")
+    if leading then return tonumber(leading) end
+    local trailing = s:match("(%d+)$")
+    if trailing then return tonumber(trailing) end
+    return nil
+end
+
+local function formatTierDropdown(value, isPetOnly)
+    if type(value) ~= "number" then return "Any" end
+    local n = math.floor(value)
+    if n == 0 then return "0 (Normal)" end
+    if n == 1 then return isPetOnly and "1 (Golden)" or "1 (Golden / Tier I)" end
+    if n == 2 then return isPetOnly and "2 (Rainbow)" or "2 (Rainbow / Tier II)" end
+    if n >= 3 and n <= 10 then return "Tier " .. tostring(n) end
+    return "Any"
+end
+
+local function formatShortNumber(n)
+    n = tonumber(n) or 0
+    local a = math.abs(n)
+    if a >= 1e12 then return string.format("%.2fT", n / 1e12) end
+    if a >= 1e9 then return string.format("%.2fB", n / 1e9) end
+    if a >= 1e6 then return string.format("%.2fM", n / 1e6) end
+    if a >= 1e3 then return string.format("%.1fK", n / 1e3) end
+    return tostring(math.floor(n))
+end
+
+local function parseBoothList(text)
+    local output = {}
+    for token in tostring(text or ""):gmatch("[^,]+") do
+        token = token:gsub("^%s+", ""):gsub("%s+$", "")
+        if token ~= "" then output[#output + 1] = token end
+    end
+    return output
+end
+
+local function boothShinyName(value)
+    if value == true then return "Shiny" end
+    if value == false then return "Non-Shiny" end
+    return "Any"
+end
+
+local function boothShinyFromName(value)
+    local v = tostring(value)
+    if v == "Shiny" then return true end
+    if v == "Non-Shiny" then return false end
+    return nil
+end
+
+local function boothDefaults()
+    return {
+        MinimumDiamonds = 0,
+        Items = {},
+        CustomExtras = {},
+        Extras = {
+            GargantuanPet = { Enabled = false, Tier = nil, Shiny = nil, MaxPrice = 0, PercentageProfit = 20, BlackList = {} },
+            TitanicPet = { Enabled = false, Tier = nil, Shiny = nil, MaxPrice = 0, PercentageProfit = 20, BlackList = {} },
+            HugePet = { Enabled = false, Tier = nil, Shiny = nil, MaxPrice = 0, PercentageProfit = 25, BlackList = {} },
+            ExclusivePet = { Enabled = false, Tier = nil, Shiny = nil, MaxPrice = 0, PercentageProfit = 25, BlackList = {} },
+            AnyItem = { Enabled = false, Tier = nil, Shiny = nil, MaxPrice = 0, PercentageProfit = 40, BlackList = {} },
+        },
+        Search = { Enabled = true, Delay = 3 },
+        ServerHop = { Enabled = true, Type = "Both", IdleCycles = 2, MinStay = 0 },
+        Webhook = { Enable = true, URL = "", WebhookURL = "", DiscordID = "", IconURL = "" },
+        AutoResume = false,
+    }
+end
+
+local function boothConfigFromDisk()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+    local ok, exists = pcall(isfile, "VY_BoothSniper_Config.json")
+    if not ok or not exists then return nil end
+    local okRead, raw = pcall(readfile, "VY_BoothSniper_Config.json")
+    if not okRead or type(raw) ~= "string" then return nil end
+    local okJson, data = pcall(HttpService.JSONDecode, HttpService, raw)
+    return okJson and type(data) == "table" and data or nil
+end
+
+local boothConfig = type(genv.VyBoothSniperConfig) == "table" and genv.VyBoothSniperConfig or boothConfigFromDisk() or boothDefaults()
+local boothDefault = boothDefaults()
+for key, value in pairs(boothDefault) do if boothConfig[key] == nil then boothConfig[key] = value end end
+boothConfig.Extras = type(boothConfig.Extras) == "table" and boothConfig.Extras or boothDefault.Extras
+for key, value in pairs(boothDefault.Extras) do
+    if type(boothConfig.Extras[key]) ~= "table" then
+        boothConfig.Extras[key] = value
+    else
+        boothConfig.Extras[key].BlackList = type(boothConfig.Extras[key].BlackList) == "table" and boothConfig.Extras[key].BlackList or {}
+    end
+end
+boothConfig.Items = type(boothConfig.Items) == "table" and boothConfig.Items or {}
+boothConfig.CustomExtras = type(boothConfig.CustomExtras) == "table" and boothConfig.CustomExtras or {}
+boothConfig.Search = type(boothConfig.Search) == "table" and boothConfig.Search or boothDefault.Search
+boothConfig.ServerHop = type(boothConfig.ServerHop) == "table" and boothConfig.ServerHop or boothDefault.ServerHop
+boothConfig.Webhook = type(boothConfig.Webhook) == "table" and boothConfig.Webhook or boothDefault.Webhook
+if genv.VyHubPS99BoothAutoResume == nil then genv.VyHubPS99BoothAutoResume = boothConfig.AutoResume == true end
+
+local boothUI = {
+    Exact = {},
+    Extra = {},
+    Custom = {},
+    RefreshingExtras = false,
+    RefreshingCustom = false,
+}
+
+local function saveBoothConfig()
+    genv.VyBoothSniperConfig = boothConfig
+    local handle = genv.VyBoothSniper
+    if type(handle) == "table" and type(handle.Config) == "table" then
+        for key, value in pairs(boothConfig) do handle.Config[key] = value end
+    end
+    if type(writefile) == "function" then
+        pcall(function() writefile("VY_BoothSniper_Config.json", HttpService:JSONEncode(boothConfig)) end)
+    end
+end
+
+local function setBoothAutoResume(value)
+    genv.VyHubPS99BoothAutoResume = value == true
+    boothConfig.AutoResume = value == true
+    if boothUI and boothUI.AutoResumeToggle then
+        boothUI.AutoResumeToggle:Set(boothConfig.AutoResume, true)
+    end
+    saveBoothConfig()
+end
+
+local function ensureBoothRunnerFile()
+    if type(writefile) ~= "function" then return end
+    local ok, existing = false, nil
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local okExists, exists = pcall(isfile, CONFIG.BoothFile)
+        if okExists and exists then
+            ok, existing = pcall(readfile, CONFIG.BoothFile)
+        end
+    end
+    if not ok or existing ~= BOOTH_SNIPER_SOURCE then
+        pcall(writefile, CONFIG.BoothFile, BOOTH_SNIPER_SOURCE)
+    end
+end
+
+local function countActiveBoothRules()
+    local items = #boothConfig.Items
+    local extras = 0
+    for _, kind in ipairs(BOOTH_EXTRA_KINDS) do
+        local r = boothConfig.Extras[kind]
+        if type(r) == "table" and r.Enabled == true then extras += 1 end
+    end
+    local custom = 0
+    for _, r in pairs(boothConfig.CustomExtras) do
+        if type(r) == "table" and r.Enabled == true then custom += 1 end
+    end
+    return items, extras, custom
+end
+
+local function runBoothEngine()
+    ensureQueueOnTeleport()
+    if type(CONFIG.CombinedLoaderURL) == "string" and CONFIG.CombinedLoaderURL:match("^https?://") then
+        genv.VyBoothSniperLoader = CONFIG.CombinedLoaderURL
+    elseif type(genv.VyHubCombinedLoader) == "string" and genv.VyHubCombinedLoader:match("^https?://") then
+        genv.VyBoothSniperLoader = genv.VyHubCombinedLoader
+    end
+    ensureBoothRunnerFile()
+    saveBoothConfig()
+    stopModule("VyBoothSniper")
+    task.wait(0.35)
+    local chunk, compileErr = loadstring(BOOTH_SNIPER_SOURCE)
+    if type(chunk) ~= "function" then
+        notify("Booth Sniper", "Compile failed: " .. tostring(compileErr), 6)
+        return false
+    end
+    local ok, err = pcall(chunk)
+    if not ok then
+        notify("Booth Sniper", "Start failed: " .. tostring(err), 6)
+        return false
+    end
+    state.boothLoaded = type(genv.VyBoothSniper) == "table"
+    if state.boothLoaded then state.activeModule = "Booth Sniper" end
+    return state.boothLoaded
+end
+
+local function startBoothFromConfig()
+    setBoothAutoResume(true)
+    local items, extras, custom = countActiveBoothRules()
+    if items == 0 and extras == 0 and custom == 0 then
+        notify("Booth Sniper", "Started with 0 active rules — add an Item rule or enable a Category Extra.", 5)
+    end
+    return runBoothEngine()
+end
+
+local function startBooth()
+    return startBoothFromConfig()
+end
+
+local boothDraft = {
+    Class = "Egg",
+    Item = "",
+    Tier = "Any",
+    Shiny = "Any",
+    MaxPrice = "0",
+    PercentageProfit = "",
+    MaxInInventory = "0",
+}
+local boothCustomDraft = {
+    Class = "Enchant",
+    Enabled = false,
+    Tier = "Any",
+    Shiny = "Any",
+    MaxPrice = "0",
+    PercentageProfit = "",
+    BlackList = "",
+}
+local selectedBoothExtra = BOOTH_EXTRA_KINDS[1]
+local selectedBoothItemIndex = 1
+
+local function formatBoothRuleShort(index, rule)
+    local parts = { string.format("%d: %s | %s", index, tostring(rule.Class or "?"), tostring(rule.Item or "?")) }
+    if type(rule.Tier) == "number" then parts[#parts + 1] = "T" .. tostring(rule.Tier) end
+    if rule.Shiny == true then parts[#parts + 1] = "Shiny" elseif rule.Shiny == false then parts[#parts + 1] = "Non-Shiny" end
+    if tonumber(rule.MaxPrice) and tonumber(rule.MaxPrice) > 0 then parts[#parts + 1] = "Max " .. formatShortNumber(rule.MaxPrice) end
+    if tonumber(rule.PercentageProfit) ~= nil then parts[#parts + 1] = tostring(rule.PercentageProfit) .. "% RAP" end
+    if tonumber(rule.MaxInInventory) and tonumber(rule.MaxInInventory) > 0 then parts[#parts + 1] = "Cap " .. tostring(rule.MaxInInventory) end
+    return table.concat(parts, " | ")
+end
+
+local function refreshBoothSummaries()
+    local items, extras, custom = countActiveBoothRules()
+    if boothUI.Exact.Summary then
+        if items == 0 then
+            boothUI.Exact.Summary:SetText("Active Exact Rules (0): none added yet.")
+        else
+            local lines = { string.format("Active Exact Rules (%d):", items) }
+            for i = 1, math.min(items, 4) do
+                lines[#lines + 1] = "  " .. formatBoothRuleShort(i, boothConfig.Items[i])
+            end
+            if items > 4 then lines[#lines + 1] = string.format("  ...and %d more", items - 4) end
+            boothUI.Exact.Summary:SetText(table.concat(lines, "\n"))
+        end
+    end
+    if boothUI.Exact.RulesDropdown then
+        local options = {}
+        for i, rule in ipairs(boothConfig.Items) do
+            options[#options + 1] = formatBoothRuleShort(i, rule)
+        end
+        if #options == 0 then options = { "(No exact item rules)" } end
+        pcall(function() boothUI.Exact.RulesDropdown:Refresh(options) end)
+        if selectedBoothItemIndex > #boothConfig.Items then selectedBoothItemIndex = math.max(1, #boothConfig.Items) end
+        pcall(function() boothUI.Exact.RulesDropdown:Set(options[selectedBoothItemIndex] or options[1]) end)
+    end
+    if boothUI.Extra.Summary then
+        local active = {}
+        for _, kind in ipairs(BOOTH_EXTRA_KINDS) do
+            local r = boothConfig.Extras[kind]
+            if type(r) == "table" and r.Enabled == true then
+                local cap = (tonumber(r.MaxPrice) or 0) > 0 and ("Max " .. formatShortNumber(r.MaxPrice)) or "No Max"
+                local pct = r.PercentageProfit ~= nil and (tostring(r.PercentageProfit) .. "%") or "Off"
+                active[#active + 1] = string.format("%s (%s, %s)", kind, cap, pct)
+            end
+        end
+        boothUI.Extra.Summary:SetText(string.format("Enabled Extras (%d): %s", extras, #active > 0 and table.concat(active, " | ") or "none"))
+    end
+    if boothUI.Custom.Summary then
+        local active = {}
+        for className, r in pairs(boothConfig.CustomExtras) do
+            if type(r) == "table" and r.Enabled == true then
+                active[#active + 1] = className
+            end
+        end
+        table.sort(active)
+        boothUI.Custom.Summary:SetText(string.format("Enabled Custom Classes (%d): %s", custom, #active > 0 and table.concat(active, ", ") or "none"))
+    end
+end
+
+local function buildBoothRuleFromDraft()
+    local className = tostring(boothDraft.Class or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local itemName = tostring(boothDraft.Item or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if className == "" or itemName == "" then
+        notify("Booth Sniper", "Enter both a Class and an Item Name first.", 4)
+        return nil
+    end
+    local maxPrice = parseNumberInput(boothDraft.MaxPrice) or 0
+    local pct = parseNumberInput(boothDraft.PercentageProfit)
+    if maxPrice <= 0 and pct == nil then
+        notify("Booth Sniper", "Set a Max Price > 0 or a Profit % first.", 4)
+        return nil
+    end
+    local cap = parseNumberInput(boothDraft.MaxInInventory)
+    if cap and cap <= 0 then cap = nil end
+    return {
+        Class = className,
+        Item = itemName,
+        Tier = parseTierDropdown(boothDraft.Tier),
+        Shiny = boothShinyFromName(boothDraft.Shiny),
+        MaxPrice = maxPrice,
+        PercentageProfit = pct,
+        MaxInInventory = cap,
+    }
+end
+
+local function addBoothItem()
+    local rule = buildBoothRuleFromDraft()
+    if not rule then return end
+    boothConfig.Items[#boothConfig.Items + 1] = rule
+    selectedBoothItemIndex = #boothConfig.Items
+    saveBoothConfig()
+    refreshBoothSummaries()
+    notify("Booth Sniper", "Added rule: " .. rule.Item, 4)
+end
+
+local function updateSelectedBoothItem()
+    if not boothConfig.Items[selectedBoothItemIndex] then
+        notify("Booth Sniper", "No saved exact item rule selected to update.", 4)
+        return
+    end
+    local rule = buildBoothRuleFromDraft()
+    if not rule then return end
+    boothConfig.Items[selectedBoothItemIndex] = rule
+    saveBoothConfig()
+    refreshBoothSummaries()
+    notify("Booth Sniper", "Updated rule #" .. tostring(selectedBoothItemIndex) .. ": " .. rule.Item, 4)
+end
+
+local function loadSelectedBoothRuleToEditor()
+    local rule = boothConfig.Items[selectedBoothItemIndex]
+    if type(rule) ~= "table" then
+        notify("Booth Sniper", "No saved exact item rule selected.", 4)
+        return
+    end
+    boothDraft.Class = tostring(rule.Class or "Egg")
+    boothDraft.Item = tostring(rule.Item or "")
+    boothDraft.Tier = formatTierDropdown(rule.Tier)
+    boothDraft.Shiny = boothShinyName(rule.Shiny)
+    boothDraft.MaxPrice = tostring(rule.MaxPrice or 0)
+    boothDraft.PercentageProfit = rule.PercentageProfit ~= nil and tostring(rule.PercentageProfit) or ""
+    boothDraft.MaxInInventory = rule.MaxInInventory ~= nil and tostring(rule.MaxInInventory) or "0"
+    if boothUI.Exact.Class then boothUI.Exact.Class:Set(boothDraft.Class) end
+    if boothUI.Exact.Item then boothUI.Exact.Item:Set(boothDraft.Item) end
+    if boothUI.Exact.Tier then boothUI.Exact.Tier:Set(boothDraft.Tier) end
+    if boothUI.Exact.Shiny then boothUI.Exact.Shiny:Set(boothDraft.Shiny) end
+    if boothUI.Exact.MaxPrice then boothUI.Exact.MaxPrice:Set(boothDraft.MaxPrice) end
+    if boothUI.Exact.Profit then boothUI.Exact.Profit:Set(boothDraft.PercentageProfit) end
+    if boothUI.Exact.MaxInv then boothUI.Exact.MaxInv:Set(boothDraft.MaxInInventory) end
+    notify("Booth Sniper", "Loaded rule #" .. tostring(selectedBoothItemIndex) .. " into editor.", 3)
+end
+
+local function selectedBoothExtraRule()
+    return boothConfig.Extras[selectedBoothExtra]
+end
+
+local function refreshBoothExtraEditor()
+    local rule = selectedBoothExtraRule()
+    if not rule then return end
+    boothUI.RefreshingExtras = true
+    if boothUI.Extra.Enabled then boothUI.Extra.Enabled:Set(rule.Enabled == true, true) end
+    if boothUI.Extra.Tier then boothUI.Extra.Tier:Set(formatTierDropdown(rule.Tier, true)) end
+    if boothUI.Extra.Shiny then boothUI.Extra.Shiny:Set(boothShinyName(rule.Shiny)) end
+    if boothUI.Extra.MaxPrice then boothUI.Extra.MaxPrice:Set(tostring(rule.MaxPrice or 0)) end
+    if boothUI.Extra.Profit then boothUI.Extra.Profit:Set(rule.PercentageProfit ~= nil and tostring(rule.PercentageProfit) or "") end
+    if boothUI.Extra.BlackList then boothUI.Extra.BlackList:Set(table.concat(rule.BlackList or {}, ", ")) end
+    boothUI.RefreshingExtras = false
+end
+
+local function refreshBoothCustomEditor(className)
+    boothCustomDraft.Class = tostring(className or boothCustomDraft.Class or "Enchant")
+    local existing = boothConfig.CustomExtras[boothCustomDraft.Class]
+    boothUI.RefreshingCustom = true
+    if type(existing) == "table" then
+        boothCustomDraft.Enabled = existing.Enabled == true
+        boothCustomDraft.Tier = formatTierDropdown(existing.Tier)
+        boothCustomDraft.Shiny = boothShinyName(existing.Shiny)
+        boothCustomDraft.MaxPrice = tostring(existing.MaxPrice or 0)
+        boothCustomDraft.PercentageProfit = existing.PercentageProfit ~= nil and tostring(existing.PercentageProfit) or ""
+        boothCustomDraft.BlackList = table.concat(existing.BlackList or {}, ", ")
+    else
+        boothCustomDraft.Enabled = false
+        boothCustomDraft.Tier = "Any"
+        boothCustomDraft.Shiny = "Any"
+        boothCustomDraft.MaxPrice = "0"
+        boothCustomDraft.PercentageProfit = ""
+        boothCustomDraft.BlackList = ""
+    end
+    if boothUI.Custom.Enabled then boothUI.Custom.Enabled:Set(boothCustomDraft.Enabled, true) end
+    if boothUI.Custom.Tier then boothUI.Custom.Tier:Set(boothCustomDraft.Tier) end
+    if boothUI.Custom.Shiny then boothUI.Custom.Shiny:Set(boothCustomDraft.Shiny) end
+    if boothUI.Custom.MaxPrice then boothUI.Custom.MaxPrice:Set(boothCustomDraft.MaxPrice) end
+    if boothUI.Custom.Profit then boothUI.Custom.Profit:Set(boothCustomDraft.PercentageProfit) end
+    if boothUI.Custom.BlackList then boothUI.Custom.BlackList:Set(boothCustomDraft.BlackList) end
+    boothUI.RefreshingCustom = false
+end
+
+local function saveCustomBoothRule()
+    local className = tostring(boothCustomDraft.Class or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if className == "" then
+        notify("Booth Sniper", "Select a custom class first.", 4)
+        return
+    end
+    boothConfig.CustomExtras[className] = {
+        Enabled = boothCustomDraft.Enabled == true,
+        Tier = parseTierDropdown(boothCustomDraft.Tier),
+        Shiny = boothShinyFromName(boothCustomDraft.Shiny),
+        MaxPrice = parseNumberInput(boothCustomDraft.MaxPrice) or 0,
+        PercentageProfit = parseNumberInput(boothCustomDraft.PercentageProfit),
+        BlackList = parseBoothList(boothCustomDraft.BlackList),
+    }
+    saveBoothConfig()
+    refreshBoothSummaries()
+    notify("Booth Sniper", className .. " custom rule saved.", 4)
+end
+
+local function sendTestBoothWebhook()
+    local url = boothConfig.Webhook.WebhookURL or boothConfig.Webhook.URL or ""
+    if type(url) ~= "string" or not url:find("^https://") then
+        notify("Booth Sniper", "Enter a valid https:// Discord Webhook URL first.", 4)
+        return
+    end
+    local reqFn = (type(request) == "function" and request)
+        or (type(http_request) == "function" and http_request)
+        or (type(http) == "table" and type(http.request) == "function" and http.request)
+        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+        or nil
+    if type(reqFn) ~= "function" then
+        notify("Booth Sniper", "Executor does not support HTTP requests.", 4)
+        return
+    end
+    local icon = boothConfig.Webhook.IconURL
+    if type(icon) ~= "string" or not icon:find("^https://") then
+        icon = "https://raw.githubusercontent.com/92tg/VYHUB/refs/heads/main/007fcb2f-a905-4dd4-8776-1a5a1c6fef3c.png"
+    end
+    local payload = {
+        username = "VyHub",
+        avatar_url = icon,
+        embeds = { {
+            title = "VyHub Booth Sniper Test",
+            description = "Your Discord webhook is connected and ready.",
+            color = 0xFF8C00,
+            footer = { text = "Booths Sniper (VyHub)", icon_url = icon },
+        } },
+    }
+    local ok, res = pcall(reqFn, {
+        Url = url,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode(payload),
+    })
+    if ok and (type(res) ~= "table" or (tonumber(res.StatusCode) or 200) < 400) then
+        notify("Booth Sniper", "Test webhook sent!", 4)
+    else
+        notify("Booth Sniper", "Webhook failed: " .. tostring(type(res) == "table" and res.StatusCode or res), 5)
+    end
+end
+
+genv.VyBoothSniperConfig = boothConfig
+
 local UI
 local section
 
-local function setFeatureToggle(section, moduleKey, featureKey, label, default)
-    return section:AddToggle({
-        Name = label,
+local function setFeatureToggle(sec, moduleKey, featureKey, labelText, default)
+    return sec:AddToggle({
+        Name = labelText,
         Default = default == true,
-        Callback = function(v) setFeature(moduleKey, featureKey, v, label) end,
+        Callback = function(v) setFeature(moduleKey, featureKey, v, labelText) end,
     })
 end
 
@@ -502,10 +2402,10 @@ local function startUniversalFarming()
     return ok
 end
 
-local function setFarmingFeature(featureKey, value, label)
+local function setFarmingFeature(featureKey, value, labelText)
     local module = genv.VyGumballRush
     if type(module) ~= "table" or (module.State and module.State.alive == false) then startUniversalFarming() end
-    setFeature("VyGumballRush", featureKey, value, label or "Farming")
+    setFeature("VyGumballRush", featureKey, value, labelText or "Farming")
 end
 
 local function setAllFruitsEnabled(enabled)
@@ -516,11 +2416,70 @@ local function setAllToysEnabled(enabled)
     for key in pairs(TOY_CONFIG) do setToyEnabled(key, enabled) end
 end
 
+local function registerCustomThemes(lib)
+    if type(lib) ~= "table" or type(lib.Themes) ~= "table" then return end
+    local c = Color3.fromRGB
+    local extraThemes = {
+        ["Abyssal Cyan"] = {
+            Background = c(5, 10, 16), Panel = c(10, 16, 24), Surface = c(15, 23, 34),
+            Inline = c(12, 19, 28), Element = c(20, 31, 45), Outline = c(24, 92, 118),
+            OutlineSoft = c(18, 52, 70), Accent = c(0, 229, 255), AccentSoft = c(8, 60, 78),
+            AccentText = c(5, 12, 18), Text = c(240, 248, 255), TextMuted = c(132, 168, 186),
+        },
+        ["Crimson Ember"] = {
+            Background = c(10, 6, 8), Panel = c(16, 10, 12), Surface = c(24, 14, 17),
+            Inline = c(20, 12, 15), Element = c(34, 19, 23), Outline = c(110, 34, 46),
+            OutlineSoft = c(62, 22, 28), Accent = c(255, 51, 75), AccentSoft = c(78, 18, 28),
+            AccentText = c(255, 255, 255), Text = c(252, 240, 242), TextMuted = c(176, 130, 138),
+        },
+        ["Emerald Matrix"] = {
+            Background = c(4, 12, 8), Panel = c(8, 18, 12), Surface = c(13, 26, 18),
+            Inline = c(10, 22, 15), Element = c(18, 36, 25), Outline = c(24, 98, 56),
+            OutlineSoft = c(16, 56, 34), Accent = c(0, 230, 118), AccentSoft = c(10, 66, 36),
+            AccentText = c(4, 16, 8), Text = c(236, 252, 242), TextMuted = c(128, 176, 148),
+        },
+        ["Midnight Amethyst"] = {
+            Background = c(9, 6, 16), Panel = c(15, 10, 24), Surface = c(22, 15, 35),
+            Inline = c(18, 12, 29), Element = c(31, 21, 48), Outline = c(94, 52, 148),
+            OutlineSoft = c(54, 32, 84), Accent = c(179, 102, 255), AccentSoft = c(64, 30, 102),
+            AccentText = c(12, 6, 20), Text = c(246, 240, 255), TextMuted = c(164, 142, 194),
+        },
+        ["Sakura Dusk"] = {
+            Background = c(15, 10, 14), Panel = c(22, 15, 21), Surface = c(30, 21, 28),
+            Inline = c(26, 18, 24), Element = c(40, 28, 37), Outline = c(118, 62, 90),
+            OutlineSoft = c(68, 38, 54), Accent = c(255, 126, 182), AccentSoft = c(84, 34, 58),
+            AccentText = c(18, 8, 14), Text = c(255, 242, 248), TextMuted = c(186, 144, 164),
+        },
+        ["Solar Gold"] = {
+            Background = c(12, 10, 4), Panel = c(19, 16, 8), Surface = c(27, 22, 12),
+            Inline = c(23, 19, 10), Element = c(37, 31, 17), Outline = c(116, 92, 28),
+            OutlineSoft = c(68, 54, 18), Accent = c(255, 196, 0), AccentSoft = c(82, 62, 10),
+            AccentText = c(14, 10, 2), Text = c(255, 250, 235), TextMuted = c(182, 166, 120),
+        },
+        ["Arctic Frost"] = {
+            Background = c(10, 14, 20), Panel = c(15, 21, 29), Surface = c(21, 29, 40),
+            Inline = c(18, 25, 35), Element = c(29, 40, 54), Outline = c(64, 104, 138),
+            OutlineSoft = c(38, 60, 82), Accent = c(102, 217, 255), AccentSoft = c(24, 68, 92),
+            AccentText = c(8, 14, 22), Text = c(242, 250, 255), TextMuted = c(146, 174, 196),
+        },
+        ["Matcha Cream"] = {
+            Background = c(242, 245, 238), Panel = c(249, 251, 246), Surface = c(235, 240, 230),
+            Inline = c(245, 248, 242), Element = c(225, 232, 218), Outline = c(172, 188, 160),
+            OutlineSoft = c(204, 214, 196), Accent = c(46, 139, 87), AccentSoft = c(206, 232, 214),
+            AccentText = c(255, 255, 255), Text = c(22, 34, 24), TextMuted = c(102, 122, 106),
+        },
+    }
+    for name, preset in pairs(extraThemes) do
+        lib.Themes[name] = preset
+    end
+end
+
 local Library = loadLibrary()
 if type(Library) ~= "table" or type(Library.CreateWindow) ~= "function" then
     warn("[VY HUB] VyLib could not be loaded")
     return
 end
+registerCustomThemes(Library)
 local isMobile = false
 pcall(function() isMobile = Library:IsMobileClient() end)
 local LOGO_ASSET = "rbxassetid://105411783129601"
@@ -612,6 +2571,13 @@ task.spawn(function()
     end
 end)
 
+local function mkSubTab(parentTab, name)
+    if type(parentTab) == "table" and type(parentTab.AddSubTab) == "function" then
+        local ok, sub = pcall(parentTab.AddSubTab, parentTab, { Name = name })
+        if ok and type(sub) == "table" then return sub end
+    end
+    return parentTab
+end
 local function tab(name, icon)
     return UI.Window:AddTab({ Name = name, Icon = icon })
 end
@@ -628,6 +2594,7 @@ UI.EggTab = tab("Eggs", "egg")
 local boostTab = tab("Buffs", "zap")
 local keyTab = tab("Keys", "key")
 local wheelTab = tab("Wheels", "rotate-cw")
+UI.BoothTab = tab("Booth Sniper", "shopping-bag")
 UI.ControlTab = tab("Control", "settings")
 
 UI.EventLoad = section(UI.EventTab, "Mystery Store Event")
@@ -720,6 +2687,7 @@ eggMain:AddSlider({ Name = "Nearest Egg Range", Min = 10, Max = 120, Default = 4
     setFeature("VyGumballRush", "nearestRange", tonumber(v) or 40, "Eggs")
 end })
 setFeatureToggle(eggMain, "VyGumballRush", "noHatchAnim", "Skip Egg Animation", true)
+
 local keySection = section(keyTab, "Auto Open World Keys")
 local keyByWorld = { [1] = "Crystal", [2] = "Tech", [3] = "Void", [4] = "Fantasy" }
 local activeKey = CURRENT_WORLD and keyByWorld[CURRENT_WORLD]
@@ -779,8 +2747,216 @@ farmZones:AddDropdown({ Name = "Stay At", Items = GUMBALL_STAY_MODES, Default = 
 end })
 farmZones:AddToggle({ Name = "Auto Buy Next Zone", Default = false, Callback = function(v) setFarmingFeature("autoBuyZone", v) end })
 
-local utilities = section(UI.ControlTab, "Utilities")
-utilities:AddToggle({ Name = "Anti AFK", Default = true, Callback = function(v) state.antiAfk = v end })
+local boothSub = {
+    Control = mkSubTab(UI.BoothTab, "Control & Hop"),
+    Exact = mkSubTab(UI.BoothTab, "Exact Items"),
+    Categories = mkSubTab(UI.BoothTab, "Categories & Custom"),
+    Webhook = mkSubTab(UI.BoothTab, "Webhook"),
+}
+
+local booth = section(boothSub.Control, "Booth Sniper")
+label(booth, "Configure rules in the UI, then click Start to scan, search & server hop.")
+boothUI.StatusLabel = label(booth, "Status: Idle")
+booth:AddButton({ Name = "Start Booth Sniper", Callback = startBoothFromConfig })
+booth:AddButton({ Name = "Stop Booth Sniper", Callback = function()
+    setBoothAutoResume(false)
+    stopModule("VyBoothSniper")
+    state.boothLoaded = false
+end })
+booth:AddButton({ Name = "Server Hop Now", Callback = function()
+    local handle = genv.VyBoothSniper
+    if type(handle) ~= "table" or (handle.State and handle.State.alive == false) then
+        setBoothAutoResume(true)
+        if not runBoothEngine() then return end
+        task.wait(1)
+        handle = genv.VyBoothSniper
+    end
+    local dbg = type(handle) == "table" and handle.Debug
+    if type(dbg) == "table" and type(dbg.serverHop) == "function" then
+        task.spawn(function() pcall(dbg.serverHop, true) end)
+    end
+end })
+boothUI.AutoResumeToggle = booth:AddToggle({ Name = "Auto Resume After Teleport", Default = boothConfig.AutoResume == true, Callback = function(v)
+    setBoothAutoResume(v)
+end })
+
+local boothLimits = section(boothSub.Control, "Search & Server Hop")
+boothLimits:AddTextbox({ Name = "Minimum Diamonds (e.g. 0 or 5B)", Default = tostring(boothConfig.MinimumDiamonds or 0), Finished = false, Callback = function(v)
+    boothConfig.MinimumDiamonds = parseNumberInput(v) or 0
+    saveBoothConfig()
+end })
+boothLimits:AddToggle({ Name = "Search Through Trading Terminal", Default = boothConfig.Search.Enabled ~= false, Callback = function(v)
+    boothConfig.Search.Enabled = v
+    saveBoothConfig()
+end })
+boothLimits:AddSlider({ Name = "Search Delay", Min = 1, Max = 30, Default = tonumber(boothConfig.Search.Delay) or 3, Decimals = 1, Suffix = "s", Callback = function(v)
+    boothConfig.Search.Delay = tonumber(v) or 3
+    saveBoothConfig()
+end })
+boothLimits:AddToggle({ Name = "Server Hop When Idle", Default = boothConfig.ServerHop.Enabled == true, Callback = function(v)
+    boothConfig.ServerHop.Enabled = v
+    saveBoothConfig()
+end })
+boothLimits:AddDropdown({ Name = "Hop Only In", Items = { "Both", "Normal", "Pro" }, Default = boothConfig.ServerHop.Type or "Both", Callback = function(v)
+    boothConfig.ServerHop.Type = tostring(v)
+    saveBoothConfig()
+end })
+boothLimits:AddSlider({ Name = "Idle Cycles Before Hop", Min = 1, Max = 20, Default = tonumber(boothConfig.ServerHop.IdleCycles) or 2, Decimals = 1, Callback = function(v)
+    boothConfig.ServerHop.IdleCycles = math.floor(tonumber(v) or 2)
+    saveBoothConfig()
+end })
+boothLimits:AddSlider({ Name = "Minimum Stay Before Teleport", Min = 0, Max = 300, Default = tonumber(boothConfig.ServerHop.MinStay) or 0, Decimals = 1, Suffix = "s", Callback = function(v)
+    boothConfig.ServerHop.MinStay = tonumber(v) or 0
+    saveBoothConfig()
+end })
+
+local boothSaved = section(boothSub.Exact, "Saved Exact Rules")
+boothUI.Exact.Summary = label(boothSaved, "Active Exact Rules (0): none added yet.")
+boothUI.Exact.RulesDropdown = boothSaved:AddDropdown({ Name = "Saved Item Rules", Items = { "(No exact item rules)" }, Default = "(No exact item rules)", Callback = function(v)
+    local idx = tonumber(tostring(v):match("^(%d+):"))
+    if idx then selectedBoothItemIndex = idx end
+end })
+boothSaved:AddButton({ Name = "Load Selected Rule To Editor", Callback = loadSelectedBoothRuleToEditor })
+boothSaved:AddButton({ Name = "Remove Selected Rule", Callback = function()
+    if #boothConfig.Items == 0 or not boothConfig.Items[selectedBoothItemIndex] then return end
+    table.remove(boothConfig.Items, selectedBoothItemIndex)
+    saveBoothConfig()
+    refreshBoothSummaries()
+end })
+boothSaved:AddButton({ Name = "Clear All Item Rules", Callback = function()
+    boothConfig.Items = {}
+    selectedBoothItemIndex = 1
+    saveBoothConfig()
+    refreshBoothSummaries()
+end })
+
+local boothRules = section(boothSub.Exact, "Add / Edit Item Rule")
+boothUI.Exact.Class = boothRules:AddDropdown({ Name = "Class", Items = BOOTH_CLASSES, Default = boothDraft.Class, Callback = function(v)
+    boothDraft.Class = tostring(v)
+end })
+boothUI.Exact.Item = boothRules:AddTextbox({ Name = "Item Name (Exact ID)", Placeholder = "Exclusive Egg 71", Finished = false, Callback = function(v)
+    boothDraft.Item = v
+end })
+boothUI.Exact.Tier = boothRules:AddDropdown({ Name = "Tier", Items = BOOTH_ALL_TIERS, Default = boothDraft.Tier, Callback = function(v)
+    boothDraft.Tier = tostring(v)
+end })
+boothUI.Exact.Shiny = boothRules:AddDropdown({ Name = "Shiny", Items = { "Any", "Non-Shiny", "Shiny" }, Default = boothDraft.Shiny, Callback = function(v)
+    boothDraft.Shiny = tostring(v)
+end })
+boothUI.Exact.MaxPrice = boothRules:AddTextbox({ Name = "Max Price (0 = no cap, supports M/B)", Default = boothDraft.MaxPrice, Finished = false, Callback = function(v)
+    boothDraft.MaxPrice = v
+end })
+boothUI.Exact.Profit = boothRules:AddTextbox({ Name = "Profit % Under RAP (blank = off)", Placeholder = "e.g. 20 or -10", Finished = false, Callback = function(v)
+    boothDraft.PercentageProfit = v
+end })
+boothUI.Exact.MaxInv = boothRules:AddTextbox({ Name = "Max In Inventory (0 = no limit)", Default = boothDraft.MaxInInventory, Finished = false, Callback = function(v)
+    boothDraft.MaxInInventory = v
+end })
+boothRules:AddButton({ Name = "Add Item Rule", Callback = addBoothItem })
+boothRules:AddButton({ Name = "Update Selected Rule", Callback = updateSelectedBoothItem })
+
+local boothExtras = section(boothSub.Categories, "Category Extras")
+boothUI.Extra.Summary = label(boothExtras, "Enabled Extras (0): none")
+boothExtras:AddDropdown({ Name = "Category", Items = BOOTH_EXTRA_KINDS, Default = selectedBoothExtra, Callback = function(v)
+    selectedBoothExtra = tostring(v)
+    refreshBoothExtraEditor()
+end })
+boothUI.Extra.Enabled = boothExtras:AddToggle({ Name = "Category Enabled", Default = false, Callback = function(v)
+    if boothUI.RefreshingExtras then return end
+    local rule = selectedBoothExtraRule()
+    if rule then rule.Enabled = v; saveBoothConfig(); refreshBoothSummaries() end
+end })
+boothUI.Extra.Tier = boothExtras:AddDropdown({ Name = "Category Tier", Items = BOOTH_PET_TIERS, Default = "Any", Callback = function(v)
+    if boothUI.RefreshingExtras then return end
+    local rule = selectedBoothExtraRule()
+    if rule then rule.Tier = parseTierDropdown(v, true); saveBoothConfig() end
+end })
+boothUI.Extra.Shiny = boothExtras:AddDropdown({ Name = "Category Shiny", Items = { "Any", "Non-Shiny", "Shiny" }, Default = "Any", Callback = function(v)
+    if boothUI.RefreshingExtras then return end
+    local rule = selectedBoothExtraRule()
+    if rule then rule.Shiny = boothShinyFromName(v); saveBoothConfig() end
+end })
+boothUI.Extra.MaxPrice = boothExtras:AddTextbox({ Name = "Category Max Price (0 = no cap)", Default = "0", Finished = false, Callback = function(v)
+    if boothUI.RefreshingExtras then return end
+    local rule = selectedBoothExtraRule()
+    if rule then rule.MaxPrice = parseNumberInput(v) or 0; saveBoothConfig() end
+end })
+boothUI.Extra.Profit = boothExtras:AddTextbox({ Name = "Category Profit % (blank = off)", Default = "", Finished = false, Callback = function(v)
+    if boothUI.RefreshingExtras then return end
+    local rule = selectedBoothExtraRule()
+    if rule then rule.PercentageProfit = parseNumberInput(v); saveBoothConfig(); refreshBoothSummaries() end
+end })
+boothUI.Extra.BlackList = boothExtras:AddTextbox({ Name = "Category Blacklist (comma separated)", Default = "", Finished = false, Callback = function(v)
+    if boothUI.RefreshingExtras then return end
+    local rule = selectedBoothExtraRule()
+    if rule then rule.BlackList = parseBoothList(v); saveBoothConfig() end
+end })
+refreshBoothExtraEditor()
+
+local boothCustom = section(boothSub.Categories, "Custom Class Rules")
+boothUI.Custom.Summary = label(boothCustom, "Enabled Custom Classes (0): none")
+boothCustom:AddDropdown({ Name = "Custom Class", Items = BOOTH_CLASSES, Default = boothCustomDraft.Class, Callback = function(v)
+    refreshBoothCustomEditor(tostring(v))
+end })
+boothUI.Custom.Enabled = boothCustom:AddToggle({ Name = "Custom Class Enabled", Default = boothCustomDraft.Enabled, Callback = function(v)
+    if boothUI.RefreshingCustom then return end
+    boothCustomDraft.Enabled = v
+end })
+boothUI.Custom.Tier = boothCustom:AddDropdown({ Name = "Custom Tier", Items = BOOTH_ALL_TIERS, Default = boothCustomDraft.Tier, Callback = function(v)
+    if boothUI.RefreshingCustom then return end
+    boothCustomDraft.Tier = tostring(v)
+end })
+boothUI.Custom.Shiny = boothCustom:AddDropdown({ Name = "Custom Shiny", Items = { "Any", "Non-Shiny", "Shiny" }, Default = boothCustomDraft.Shiny, Callback = function(v)
+    if boothUI.RefreshingCustom then return end
+    boothCustomDraft.Shiny = tostring(v)
+end })
+boothUI.Custom.MaxPrice = boothCustom:AddTextbox({ Name = "Custom Max Price (0 = no cap)", Default = boothCustomDraft.MaxPrice, Finished = false, Callback = function(v)
+    if boothUI.RefreshingCustom then return end
+    boothCustomDraft.MaxPrice = v
+end })
+boothUI.Custom.Profit = boothCustom:AddTextbox({ Name = "Custom Profit % (blank = off)", Default = boothCustomDraft.PercentageProfit, Finished = false, Callback = function(v)
+    if boothUI.RefreshingCustom then return end
+    boothCustomDraft.PercentageProfit = v
+end })
+boothUI.Custom.BlackList = boothCustom:AddTextbox({ Name = "Custom Blacklist (comma separated)", Default = boothCustomDraft.BlackList, Finished = false, Callback = function(v)
+    if boothUI.RefreshingCustom then return end
+    boothCustomDraft.BlackList = v
+end })
+boothCustom:AddButton({ Name = "Save Custom Class Rule", Callback = saveCustomBoothRule })
+boothCustom:AddButton({ Name = "Remove Selected Custom Class", Callback = function()
+    local cls = boothCustomDraft.Class
+    boothConfig.CustomExtras[cls] = nil
+    saveBoothConfig()
+    refreshBoothCustomEditor(cls)
+    refreshBoothSummaries()
+end })
+boothCustom:AddButton({ Name = "Clear All Custom Class Rules", Callback = function()
+    boothConfig.CustomExtras = {}
+    saveBoothConfig()
+    refreshBoothCustomEditor(boothCustomDraft.Class)
+    refreshBoothSummaries()
+end })
+refreshBoothCustomEditor(boothCustomDraft.Class)
+refreshBoothSummaries()
+
+local boothWebhook = section(boothSub.Webhook, "Discord Webhook")
+boothWebhook:AddTextbox({ Name = "Webhook URL", Default = boothConfig.Webhook.WebhookURL or boothConfig.Webhook.URL or "", Finished = false, Callback = function(v)
+    local url = tostring(v or "")
+    boothConfig.Webhook.WebhookURL = url
+    boothConfig.Webhook.URL = url
+    boothConfig.Webhook.Enable = url:find("^https://") ~= nil
+    saveBoothConfig()
+end })
+boothWebhook:AddTextbox({ Name = "Discord ID / Mention", Default = boothConfig.Webhook.DiscordID or "", Finished = false, Callback = function(v)
+    boothConfig.Webhook.DiscordID = tostring(v or "")
+    saveBoothConfig()
+end })
+boothWebhook:AddTextbox({ Name = "Icon URL (optional)", Default = boothConfig.Webhook.IconURL or "", Finished = false, Callback = function(v)
+    boothConfig.Webhook.IconURL = tostring(v or "")
+    saveBoothConfig()
+end })
+boothWebhook:AddButton({ Name = "Send Test Webhook", Callback = sendTestBoothWebhook })
+
 local webhook = section(UI.ControlTab, "Webhook Notifications")
 webhook:AddTextbox({ Name = "Webhook URL", Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v)
     setFeature("VyGumballRush", "webhookUrl", tostring(v or ""), "Gumball Rush")
@@ -791,8 +2967,6 @@ end })
 webhook:AddToggle({ Name = "Webhook Notifications", Default = false, Callback = function(v)
     setFeature("VyGumballRush", "webhookEnabled", v, "Gumball Rush")
 end })
-label(utilities, "No rank progression, rank farming, or full AutoRank engine is included.")
-local statusLabel = label(utilities, "Status: Starting")
 
 local function setText(obj, text)
     if obj and type(obj.SetText) == "function" then pcall(obj.SetText, obj, text) end
@@ -810,9 +2984,24 @@ task.spawn(function()
     while state.alive do
         local loaded = {}
         if type(genv.VyGumballRush) == "table" then loaded[#loaded + 1] = "Event" end
+        local bs = genv.VyBoothSniper
+        local bsState = type(bs) == "table" and bs.State
+        if type(bsState) == "table" and bsState.alive ~= false then
+            loaded[#loaded + 1] = "Booth Sniper"
+            setText(boothUI.StatusLabel, string.format(
+                "Status: %s | Scans: %d | Searches: %d | Bought: %d (%s)",
+                tostring(bsState.status or "running"),
+                tonumber(bsState.scans) or 0,
+                tonumber(bsState.searches) or 0,
+                tonumber(bsState.purchases) or 0,
+                formatShortNumber(bsState.spent or 0)
+            ))
+        else
+            local items, extras, custom = countActiveBoothRules()
+            setText(boothUI.StatusLabel, string.format("Status: Stopped | Rules: %d items, %d extras, %d custom", items, extras, custom))
+        end
         state.lastStatus = #loaded > 0 and table.concat(loaded, ", ") or "No engines loaded"
-        setText(statusLabel, "Status: " .. state.lastStatus)
-        task.wait(2)
+        task.wait(1.5)
     end
 end)
 
@@ -823,12 +3012,14 @@ genv.VyHubPS99Combined = {
         for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
         connections = {}
         stopModule("VyGumballRush")
+        stopModule("VyBoothSniper")
         pcall(function() if Library.Unload then Library:Unload() end end)
     end,
     State = state,
     Config = CONFIG,
     Modules = {
         Gumball = function() return genv.VyGumballRush end,
+        Booth = function() return genv.VyBoothSniper end,
     },
 }
 
@@ -837,4 +3028,13 @@ pcall(function()
     if type(Library.LoadAutoloadConfig) == "function" then Library:LoadAutoloadConfig(true) end
 end)
 
-notify("VY HUB", "PS99 script loaded. RightShift opens the menu.", 6)
+notify("VY HUB", "PS99 Combined Controller loaded. RightShift opens the menu.", 6)
+
+if IS_TRADING_PLAZA and genv.VyHubPS99BoothAutoResume == true then
+    task.spawn(function()
+        task.wait(1)
+        if state.alive and genv.VyHubPS99BoothAutoResume == true and not state.boothLoaded then
+            startBoothFromConfig()
+        end
+    end)
+end
