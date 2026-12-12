@@ -19,7 +19,7 @@ local CONFIG = {
     LibraryFile = "VyLib.lua",
     CombinedFile = "VYHUB_PS99_Combined.lua",
 
-    GumballURL = "https://raw.githubusercontent.com/vyscript/VyHub/main/VY_GumballRush.lua",
+    GumballURL = " ",
     BoothURL = "",
     LibraryURL = "https://raw.githubusercontent.com/vyscript/VyHub/refs/heads/main/VyLib.lua",
     CombinedLoaderURL = "",
@@ -43,20 +43,20 @@ K.VERSION = "1.3.9"
 K.RUN_FILE = "VY_BoothSniper.luau"
 K.CONFIG_FILE = "VY_BoothSniper_Config.json"
 K.STATS_FILE = "VY_BoothSniper_Stats.json"
-K.LOADER_FILE = "VY_BoothSniper_Loader.json" -- Loader Link + Key, So The Sniper Can Restart After Every Teleport
-K.TARGET_FILE = "VY_BoothSniper_Target.json" -- Where The Sniper Is Going (Written Before A Teleport, Read On Arrival)
+K.LOADER_FILE = "VY_BoothSniper_Loader.json"
+K.TARGET_FILE = "VY_BoothSniper_Target.json"
 K.PLACES = { Normal = 15502339080, Pro = 15588442388 }
 K.SCAN_INTERVAL = 2
-K.CHECK_LOG_LIMIT = 25 -- Listing Checks Written To The Log Per Server
-K.TARGET_WAIT = 6 -- Seconds To Wait For The Listing The Terminal Pointed At After Landing
+K.CHECK_LOG_LIMIT = 25
+K.TARGET_WAIT = 6
 K.BUY_COOLDOWN = 1.2
 K.TELEPORT_WAIT = 0.6
 K.MAX_SEARCH_PER_CYCLE = 40
-K.TELEPORT_ATTEMPT_WAIT = 10 -- Seconds To Wait For One Teleport Call To Take Effect Before Trying The Next Way
-K.MIN_STAY = 0 -- Default Seconds To Stay In A Server Before The Next Teleport (Config ServerHop.MinStay Overrides It)
-K.TELEPORT_FAIL_LIMIT = 3 -- Failed Teleports In A Row Before Teleporting Is Paused
-K.TELEPORT_PAUSE = 180 -- Seconds To Pause Teleporting After Repeated Failures (Scanning And Buying Here Continue)
-K.ICON_URL = "https://raw.githubusercontent.com/92tg/VYHUB/refs/heads/main/007fcb2f-a905-4dd4-8776-1a5a1c6fef3c.png" -- Public URL of the VyHub logo (webhook avatar + footer icon); Webhook.IconURL in the config overrides it
+K.TELEPORT_ATTEMPT_WAIT = 10
+K.MIN_STAY = 0
+K.TELEPORT_FAIL_LIMIT = 3
+K.TELEPORT_PAUSE = 180
+K.ICON_URL = "https://raw.githubusercontent.com/92tg/VYHUB/refs/heads/main/007fcb2f-a905-4dd4-8776-1a5a1c6fef3c.png"
 K.DEFAULT_CONFIG = {
     MinimumDiamonds = 0,
     Items = {},
@@ -382,15 +382,13 @@ local function itemTier(item)
     local ok, tier = pcall(function() return item:GetTier() end)
     return ok and tonumber(tier) or 0
 end
--- Counts from the save inventory: the game's CountExact reads a client state container that stays empty for eggs
--- (and some other classes), so it answers 0 even when the item is owned.
 local function saveCount(item)
     local cls, key = itemClassName(item), itemStackKey(item)
     if not key or not (isfn(G.Save, "Get") and G.Items and type(G.Items.From) == "function") then return nil end
     local ok, total = gcall(function()
         local save = G.Save.Get()
         local inv = save and save.Inventory
-        if type(inv) ~= "table" or next(inv) == nil then return nil end -- save not loaded yet (right after a teleport)
+        if type(inv) ~= "table" or next(inv) == nil then return nil end
         local bucket = inv[cls]
         local sum = 0
         for _, data in pairs(bucket or {}) do
@@ -585,9 +583,6 @@ local function goToBooth(boothId)
     return ok
 end
 
--- cart = { [listingUid] = units, ... }. One PromptPurchase2 call. With sequential = true the game buys the listings one
--- after the other (the way its own UI buys a grouped slot); otherwise the whole cart goes to the server in one request.
--- Returns ok, unitsBought, message.
 local function buyCart(seller, cart, sequential)
     local env = boothEnv()
     if not (env and type(env.PromptPurchase2) == "function") then return false, 0, "PromptPurchase2 unavailable" end
@@ -631,9 +626,6 @@ end
 local function realError(msg)
     return type(msg) == "string" and msg ~= "no response" and not msg:find("afford") and not msg:find("no longer") and not msg:find("left the game")
 end
--- The server allows one listing id per purchase ("You can only buy one listing at a time!"), so a cart with several
--- listing ids is bought one id after the other, each with its full unit count, without rescanning in between.
--- Returns ok, unitsBought, message.
 local function buyLots(seller, cart)
     local uids = {}
     for uid in pairs(cart) do uids[#uids + 1] = uid end
@@ -641,7 +633,7 @@ local function buyLots(seller, cart)
     local units, lastMsg = 0, "empty cart"
     for i, uid in ipairs(uids) do
         if not state.alive then break end
-        if i > 5 then task.wait(1.05) end -- same pacing as the game's own quantity menu: no pause for the first five
+        if i > 5 then task.wait(1.05) end
         local want = cart[uid]
         local ok, n, msg = buyCart(seller, { [uid] = want }, false)
         if not ok and i > 1 and realError(msg) then
@@ -670,7 +662,6 @@ local function httpRequestFn()
     if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
     return nil
 end
--- A filled WebhookURL turns the webhook on (the Enable flag is only kept so old configs still load).
 local function webhookUrl()
     local hook = F.config.Webhook
     if type(hook) ~= "table" then return nil end
@@ -679,7 +670,6 @@ local function webhookUrl()
     end
     return nil
 end
--- "123456789" -> "<@123456789>", "@everyone"/"everyone" -> "@everyone", "@here" -> "@here", "<@...>" kept, "" -> no ping
 local function webhookPing()
     local hook = F.config.Webhook
     local raw = type(hook) == "table" and hook.DiscordID or nil
@@ -757,7 +747,7 @@ local function sendPurchaseWebhook(info)
         string.format("**Profit:** `%s`", profitText),
         "",
         "🏆 **User Info:**",
-        string.format("**In Account:** ||`%s`||", LocalPlayer.Name), -- Discord spoiler: the name shows only when clicked
+        string.format("**In Account:** ||`%s`||", LocalPlayer.Name),
         string.format("**Diamonds Left:** `%s`", commas(info.diamondsLeft)),
         string.format("**In Inventory:** `%s`", tostring(info.inventory or "?")),
     }
@@ -806,16 +796,12 @@ local function recordPurchase(listing, seller, source, quantity)
         log("bought %s for %s diamonds (%s) from %s", name, commas(price), source, tostring(seller))
         notify("Booth Sniper", string.format("Bought %s for %s diamonds", name, shorten(price)), 6)
     end
-    -- Posted before the loop continues: a teleport right after a purchase would kill a background thread.
     local boughtAt = os.time()
     task.wait(0.5)
     local okW, errW = pcall(sendPurchaseWebhook, { name = name, price = price, unit = unit, quantity = quantity, rap = itemRap(item), icon = itemIcon(item), diamondsLeft = diamonds(), seller = seller, statKey = statKey, inventory = ownedCount(item), boughtAt = boughtAt })
     if not okW then warnlog("webhook error: %s", tostring(errW)) end
 end
 
--- Listings of the same item at the same price in the same booth are one candidate (a booth slot showing "x2" is two
--- listings of amount 1 for non-stackable items such as eggs and pets; stackable items are one listing with an amount).
--- They are bought back to back in one scan, one request per listing id (the server refuses carts with several ids).
 V.checksLogged = {}
 V.checkCount = 0
 local function logCheck(uid, plr, st, listing, verdict)
@@ -875,7 +861,6 @@ local function candidates()
     end)
     return list
 end
--- The listings of a candidate that are still in the booth right now, with their current amounts.
 local function liveLots(c)
     local states = boothStates()
     local lots = {}
@@ -898,7 +883,6 @@ local function lotsTotal(lots)
     for _, lot in ipairs(lots) do n += lot.amount end
     return n
 end
--- How many units of this candidate to buy in one purchase: everything listed, capped by MaxInInventory and MinimumDiamonds.
 local function purchaseQuantity(c, lots)
     local item = c.listing.Item
     local name = itemName(item)
@@ -917,7 +901,6 @@ local function purchaseQuantity(c, lots)
     end
     return math.max(1, math.floor(math.min(qty, affordable)))
 end
--- Spread qty over the listings: { [uid] = units }, and how many listings that touches.
 local function buildCart(lots, qty)
     local cart, count, remaining = {}, 0, qty
     for _, lot in ipairs(lots) do
@@ -995,7 +978,6 @@ local function listedHere(variant)
     end
     return cheapest
 end
--- The autoexec file that holds this sniper's config (it also carries the key and the loader line), if any.
 local function findAutoexecFile()
     if V.autoexecFile ~= nil then return V.autoexecFile or nil end
     V.autoexecFile = false
@@ -1091,18 +1073,11 @@ end
 ]], hosted and "true" or "false", key, tostring(loader), tostring(loader), autoexec or "", localFile or "", K.RUN_FILE, K.RUN_FILE)
     pcall(qfn, chunk)
 end
--- Some executors and autoexec scripts (seen with Isaeva 2.6.2) hook every teleport call, read the data table and
--- silently drop the teleport unless it carries their fields (PlaceId, RestorePosition...). The data table carries
--- those, and the teleport is tried several ways in turn, each given K.TELEPORT_ATTEMPT_WAIT seconds to take effect.
--- Only the fields the game's terminal teleport uses (IsTerminalTeleport, TargetBoothId, TerminalStackKey,
--- TerminalClassName): PlaceId / RestorePosition / InsideInstance belong to the game's own server migration and would
--- make it restore your old position instead of placing you at the booth.
 local function fillTeleportData(data, placeId, jobId)
     data = data or {}
     data.VyBoothSniper = true
     return data
 end
--- A plaza server other than this one from the game's own server list, if the list exposes job ids.
 local function otherPlazaServer(placeId)
     if not isfn(G.TradingPlazaCmds, "GetAvailable") then return nil end
     local entries = gval(G.TradingPlazaCmds.GetAvailable)
@@ -1126,10 +1101,6 @@ local function teleportAttempts(placeId, jobId, data)
         opts:SetTeleportData(data)
         return opts
     end
-    -- The data-carrying call goes first: when the executor allows it (Potassium) the game reads the booth id from the
-    -- teleport data and you spawn right in front of the booth. Executors that keep a plain client identity (Isaeva)
-    -- reject it at once with "must be called from a Server", which costs nothing: the bare call runs right after,
-    -- and the sniper moves you to the booth itself after landing. TeleportAsync is server-only and stays last.
     local list = {}
     if jobId then
         list[#list + 1] = { "TeleportToPlaceInstance (with data)", function() TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer, nil, data) end }
@@ -1137,8 +1108,6 @@ local function teleportAttempts(placeId, jobId, data)
     else
         list[#list + 1] = { "Teleport (with data)", function() TeleportService:Teleport(placeId, LocalPlayer, data) end }
         list[#list + 1] = { "Teleport", function() TeleportService:Teleport(placeId) end }
-        -- a plain Teleport to the place you are already in can land you back in the same server; the game's own
-        -- plaza server list gives a different server to aim at with the instance teleport that is known to work
         local other = otherPlazaServer(placeId)
         if other then list[#list + 1] = { "TeleportToPlaceInstance (" .. string.sub(other, 1, 8) .. ")", function() TeleportService:TeleportToPlaceInstance(placeId, other, LocalPlayer) end } end
     end
@@ -1152,8 +1121,6 @@ local function finalTeleportFailure(msg)
     end
     return false
 end
--- Counts failed teleports in a row; after K.TELEPORT_FAIL_LIMIT (or at once when Roblox says "Flooded") teleporting is
--- paused for K.TELEPORT_PAUSE seconds while scanning and buying in this server continue.
 local function noteTeleportFailure(reason)
     V.teleportFails += 1
     local flooded = type(reason) == "string" and reason:find("Flooded", 1, true) ~= nil
@@ -1163,7 +1130,6 @@ local function noteTeleportFailure(reason)
         warnlog("%s, pausing teleports for %d minutes (still scanning and buying here)", flooded and "Roblox is rate limiting teleports" or K.TELEPORT_FAIL_LIMIT .. " teleports failed in a row", math.floor(K.TELEPORT_PAUSE / 60))
     end
 end
--- Whether a teleport is allowed right now: not too soon after landing, and not during a failure pause.
 local function teleportAllowed()
     local sinceBoot = os.clock() - V.bootClock
     local minStay = tonumber(F.config.ServerHop and F.config.ServerHop.MinStay) or K.MIN_STAY
@@ -1171,10 +1137,8 @@ local function teleportAllowed()
     if os.clock() < V.teleportPauseUntil then return false, string.format("teleports paused for %ds more after repeated failures", math.ceil(V.teleportPauseUntil - os.clock())) end
     return true
 end
--- Returns only when no attempt moved the player: false, reasons. A successful teleport ends the script.
 local function teleportToServer(placeId, jobId, data)
     data = fillTeleportData(data, placeId, jobId)
-    -- the target goes to a file as well, since the bare teleport carries no data for the arrival side
     local okT = pcall(writeJson, K.TARGET_FILE, { PlaceId = placeId, JobId = jobId, TargetBoothId = data.TargetBoothId, TerminalStackKey = data.TerminalStackKey, TerminalClassName = data.TerminalClassName, At = os.time() })
     if not okT then warnlog("could not write %s", K.TARGET_FILE) end
     local reasons = {}
@@ -1182,16 +1146,12 @@ local function teleportToServer(placeId, jobId, data)
     for i, attempt in ipairs(attempts) do
         if not state.alive then return false, "stopped" end
         V.lastTeleportFail = nil
-        -- plain pcall on purpose: the call runs at the executor's own identity, which is where the bare teleport calls
-        -- were verified to work on Isaeva; gcall would lower it to a LocalScript's
         local ok, err = pcall(attempt[2])
         if ok then
             log("teleport via %s sent, waiting up to %ds", attempt[1], K.TELEPORT_ATTEMPT_WAIT)
             local t0 = os.clock()
             while state.alive and os.clock() - t0 < K.TELEPORT_ATTEMPT_WAIT and not V.lastTeleportFail do task.wait(1) end
             reasons[#reasons + 1] = attempt[1] .. ": " .. tostring(V.lastTeleportFail or "nothing happened after " .. K.TELEPORT_ATTEMPT_WAIT .. "s")
-            -- Roblox answered about the target itself (server gone, full, not allowed, or too many teleports):
-            -- another call style would get the same answer, so stop here instead of hammering it
             if finalTeleportFailure(V.lastTeleportFail) then break end
         else
             reasons[#reasons + 1] = attempt[1] .. ": " .. tostring(err)
@@ -1344,7 +1304,7 @@ local function mainLoop()
     local env = boothEnv()
     log("purchase support: getsenv %s, debug.getupvalues %s, setthreadidentity %s, PromptPurchase2 %s, booth list %s", type(getsenv), type(debug.getupvalues), tostring(canSetIdentity), tostring(env ~= nil and type(env.PromptPurchase2) == "function"), tostring(type(boothStates()) == "table"))
     local tpData = gval(function() return TeleportService:GetLocalPlayerTeleportData() end)
-    local gamePlacedYou = type(tpData) == "table" and tpData.IsTerminalTeleport == true -- the game spawns you at the booth itself in that case
+    local gamePlacedYou = type(tpData) == "table" and tpData.IsTerminalTeleport == true
     if not gamePlacedYou then
         local target = readJson(K.TARGET_FILE)
         if type(target) == "table" and target.JobId == game.JobId and os.time() - (tonumber(target.At) or 0) < 600 then tpData = target end
@@ -1353,8 +1313,6 @@ local function mainLoop()
         log("arrived from a terminal search (booth %s, %s)%s", tostring(tpData.TargetBoothId), tostring(tpData.TerminalStackKey), gamePlacedYou and ", spawned at the booth" or "")
         local boothId = tpData.TargetBoothId
         if boothId ~= nil and not gamePlacedYou then
-            -- the game moves you in front of the booth only when the teleport data carries it, which Isaeva does not
-            -- allow, so the sniper does it itself; the booth models and the character can take a few seconds to appear
             local moved, t1 = false, os.clock()
             while state.alive and not moved and os.clock() - t1 < 20 do
                 moved = goToBooth(boothId) or goToBooth(tonumber(boothId)) or goToBooth(tostring(boothId))
@@ -1427,7 +1385,7 @@ do
     for _, kind in ipairs({ "GargantuanPet", "TitanicPet", "HugePet", "ExclusivePet", "AnyItem" }) do
         for _, r in ipairs(extraRules(kind)) do if r.Enabled == true then extras += 1 end end
     end
-    pcall(rememberLoader) -- save the loader link as soon as a panel-config run provides it
+    pcall(rememberLoader)
     local custom = 0
     for _, c in ipairs(customRules()) do if c.rule.Enabled == true then custom += 1 end end
     log("loaded v%s (config from %s: %d items, %d extras on, %d custom on, minimum %s diamonds, webhook %s, hop %s)", K.VERSION, tostring(V.configSource), items, extras, custom, shorten(F.config.MinimumDiamonds), tostring(webhookUrl() ~= nil), tostring(F.config.ServerHop and F.config.ServerHop.Enabled == true))
@@ -1501,6 +1459,8 @@ local function loadLibrary()
     end
     if not src then src = readSource(nil, CONFIG.LibraryURL) end
     if not src then return nil end
+    src = src:gsub("(if Page%.Active or Page%.ChildActive then)(.-)(return%s+end)",
+        "%1 Page:SetExpanded(not Page.Expanded, true) %2%3", 1)
     local chunk = loadstring(src)
     if type(chunk) ~= "function" then return nil end
     local ok, lib = pcall(chunk)
@@ -2391,6 +2351,13 @@ local GUMBALL_STAY_MODES = { "Free", "Selected zone", "Best zone I own" }
 local GUMBALL_HATCH_MODES = { "Off", "Best zone egg", "Highest-cost affordable (heuristic)", "Nearest egg" }
 local GUMBALL_OBJECTIVES = { "Cheapest First", "Coin Yield First", "Box Drops First", "Booth Slots First", "Pad Speed First", "Customer Flow First", "Custom Order" }
 local GUMBALL_UPGRADE_ITEMS = { "Booth Slots", "Pad Speed", "Box Drops", "Coin Yield (Store Coins)", "Customer Flow (More Customers)" }
+local GUMBALL_UPGRADE_KEYS = {
+    boothslots = "BoothSlots",
+    padspeed = "PadSpeed",
+    boxdrops = "BoxDrops",
+    coinyield = "CoinYield",
+    customerflow = "CustomerFlow",
+}
 local GUMBALL_BOXES = {}
 local GUMBALL_LOCK_BOXES = {}
 for index = 1, 20 do GUMBALL_BOXES[#GUMBALL_BOXES + 1] = "Box " .. index end
@@ -2406,6 +2373,21 @@ local function setFarmingFeature(featureKey, value, labelText)
     local module = genv.VyGumballRush
     if type(module) ~= "table" or (module.State and module.State.alive == false) then startUniversalFarming() end
     setFeature("VyGumballRush", featureKey, value, labelText or "Farming")
+end
+
+local function setGumballCustomOrder(text)
+    local raw = tostring(text or "")
+    local order, seen = {}, {}
+    for word in raw:gmatch("[^,]+") do
+        local key = word:gsub("%s", ""):lower()
+        local canonical = GUMBALL_UPGRADE_KEYS[key]
+        if canonical and not seen[canonical] then
+            seen[canonical] = true
+            order[#order + 1] = canonical
+        end
+    end
+    setFeature("VyGumballRush", "customOrderText", raw, "Gumball Rush")
+    setFeature("VyGumballRush", "customOrder", order, "Gumball Rush")
 end
 
 local function setAllFruitsEnabled(enabled)
@@ -2594,80 +2576,1097 @@ UI.EggTab = tab("Eggs", "egg")
 local boostTab = tab("Buffs", "zap")
 local keyTab = tab("Keys", "key")
 local wheelTab = tab("Wheels", "rotate-cw")
-UI.BoothTab = tab("Booth Sniper", "shopping-bag")
+if IS_TRADING_PLAZA then UI.BoothTab = tab("Booth Sniper", "shopping-bag") end
 UI.ControlTab = tab("Control", "settings")
 
-UI.EventLoad = section(UI.EventTab, "Mystery Store Event")
-label(UI.EventLoad, "Current event: Gumball Rush. Halloween gameplay is not included.")
-UI.EventLoad:AddButton({ Name = "Enter Mystery Store", Callback = function()
-    local m = feature("VyGumballRush", "Gumball Rush")
-    if m then
-        local d = genv.VyGumballRush.Debug
-        if d and type(d.enterEvent) == "function" then pcall(d.enterEvent) end
-    end
-end })
-setFeatureToggle(UI.EventLoad, "VyGumballRush", "autoJoin", "Auto Join Event", true)
-setFeatureToggle(UI.EventLoad, "VyGumballRush", "hopWhenFull", "Server Hop When Full", false)
-setFeatureToggle(UI.EventLoad, "VyGumballRush", "autoUpgrades", "Auto Buy Mystery Store Upgrades", false)
-setFeatureToggle(UI.EventLoad, "VyGumballRush", "autoLevel", "Auto Level Up", false)
+local function setupChristmasRngEvent()
+    local RS = ReplicatedStorage
+    local EVENT_ID = "ChristmasRng"
+    local COIN_ID = "ChristmasRngCoins"
+    local DICE_MERCHANT = "ChristmasRngDiceMerchant"
+    local POTION_MACHINE = "ChristmasRngPotions"
+    local PET_MACHINE = "ChristmasRngPetMerchant"
+    local MEGA_CHEST_ID = "Mega Rng Chest"
 
-local eventExtra = section(UI.EventTab, "Mystery Store Shop")
-setFeatureToggle(eventExtra, "VyGumballRush", "autoCombine", "Auto Combine Selected Boxes", false)
-setFeatureToggle(eventExtra, "VyGumballRush", "autoSellBoxes", "Auto Sell Boxes", false)
-eventExtra:AddButton({ Name = "Combine Boxes Now", Callback = function()
-    local m = feature("VyGumballRush", "Gumball Rush")
-    if m and genv.VyGumballRush.Debug and genv.VyGumballRush.Debug.combineRun then
-        pcall(genv.VyGumballRush.Debug.combineRun)
-    end
-end })
-eventExtra:AddButton({ Name = "Server Hop Now", Callback = function()
-    local m = feature("VyGumballRush", "Gumball Rush")
-    if m and genv.VyGumballRush.Debug and genv.VyGumballRush.Debug.serverHop then
-        pcall(genv.VyGumballRush.Debug.serverHop, "manual hop")
-    end
-end })
+    local cfg = {
+        AutoJoin = true,
+        AutoRoll = false,
+        HideRolls = true,
+        RollDelay = 0,
+        RollThreads = 6,
 
-local eventUpgrades = section(UI.EventTab, "Event Progression")
-setFeatureToggle(eventUpgrades, "VyGumballRush", "autoUpgrades", "Auto Buy Upgrades", false)
-eventUpgrades:AddDropdown({ Name = "Buy First", Items = GUMBALL_OBJECTIVES, Default = GUMBALL_OBJECTIVES[1], Callback = function(v)
-    setFeature("VyGumballRush", "objective", tostring(v), "Gumball Rush")
-end })
-eventUpgrades:AddDropdown({ Name = "Upgrades To Buy", Items = GUMBALL_UPGRADE_ITEMS, Default = GUMBALL_UPGRADE_ITEMS, Multi = true, Callback = function(v)
-    local selected = {}
-    if type(v) == "table" then
-        for _, name in pairs(v) do
-            if name == "Booth Slots" then selected.BoothSlots = true end
-            if name == "Pad Speed" then selected.PadSpeed = true end
-            if name == "Box Drops" then selected.BoxDrops = true end
-            if name == "Coin Yield (Store Coins)" then selected.CoinYield = true end
-            if name == "Customer Flow (More Customers)" then selected.CustomerFlow = true end
+        AutoUpgrades = false,
+        UpgradeAll = false,
+        UpgradeGroups = { Speed = true, Luck = true, Auto = true },
+
+        AutoDice = false,
+
+        AutoSell = false,
+        SellKeep = 1,
+        SellThreshold = 25,
+        SellInterval = 30,
+        SellVariants = false,
+
+        Potions = { RollFaster = true, MoreCoins = true, GoldRainbow = true, Shiny = true },
+        AutoCraft = false,
+        CraftTier = "Highest Unlocked",
+        AutoConsume = false,
+        ConsumeTier = "Highest",
+        SkipWeather = true,
+
+        AutoElf = false,
+        AutoMega = false,
+        AutoZone = { [2] = false, [3] = false, [4] = false, [5] = false },
+        ReturnAfterVisit = true,
+    }
+    local stats = {
+        Rolls = 0, Coins = 0, Upgrades = 0, Sold = 0,
+        Crafted = 0, Drunk = 0, Elf = false, Mega = 0,
+        Last = "Ready",
+    }
+
+    local function alive() return state.alive == true end
+    local function say(text, secs)
+        stats.Last = tostring(text)
+        pcall(notify, "Christmas RNG", tostring(text), secs or 4)
+    end
+
+    local function shorten(n)
+        n = tonumber(n) or 0
+        local units = { { 1e15, "Qa" }, { 1e12, "T" }, { 1e9, "B" }, { 1e6, "M" }, { 1e3, "K" } }
+        for _, u in ipairs(units) do
+            if math.abs(n) >= u[1] then return string.format("%.2f%s", n / u[1], u[2]) end
+        end
+        return tostring(math.floor(n))
+    end
+
+    local M = {}
+    local function rmod(key, ...)
+        if M[key] then return M[key] end
+        local node = RS
+        for _, name in ipairs({ ... }) do
+            node = node and node:FindFirstChild(name)
+        end
+        if not node then return nil end
+        local ok, res = pcall(require, node)
+        if ok and res then
+            M[key] = res
+            return res
+        end
+        return nil
+    end
+    local function Instancing() return rmod("Instancing", "Library", "Client", "InstancingCmds") end
+    local function SaveMod() return rmod("Save", "Library", "Client", "Save") end
+    local function Currency() return rmod("Currency", "Library", "Client", "CurrencyCmds") end
+    local function TreeCmds()
+        rmod("TreeTypes", "Library", "Types", "ChristmasRngTree")
+        return rmod("TreeCmds", "Library", "Client", "ChristmasRngTreeCmds")
+    end
+    local function Tree()
+        rmod("TreeTypes", "Library", "Types", "ChristmasRngTree")
+        return rmod("Tree", "Library", "Util", "ChristmasRngTree")
+    end
+    local function PetItemMod() return rmod("PetItem", "Library", "Items", "PetItem") end
+    local function MerchantUtil() return rmod("MerchantU", "Library", "Util", "ChristmasRngMerchant") end
+    local function Perks() return rmod("Perks", "Library", "Util", "ChristmasRngPerks") end
+    local function ElfUtil() return rmod("ElfU", "Library", "Util", "ChristmasRngElf") end
+    local function EggCmds() return rmod("EggCmds", "Library", "Client", "RngEggCmds") end
+    local function DirectoryMod() return rmod("Directory", "Library", "Directory") end
+    local function FFlagsMod() return rmod("FFlags", "Library", "Universal", "FFlags") end
+
+    local function netRemote(name)
+        local net = RS:FindFirstChild("Network")
+        return net and net:FindFirstChild(name)
+    end
+    local function netInvoke(name, ...)
+        local r = netRemote(name)
+        if not r then return false, "missing remote " .. name end
+        if r:IsA("RemoteFunction") then return pcall(r.InvokeServer, r, ...) end
+        return pcall(r.FireServer, r, ...)
+    end
+    local function invokeCustom(name, ...)
+        local r = netRemote("Instancing_InvokeCustomFromClient")
+        if not r then return false, "missing remote" end
+        return pcall(r.InvokeServer, r, EVENT_ID, name, ...)
+    end
+
+    local function setIdentity(n)
+        local fn = setthreadidentity or set_thread_identity or (syn and syn.set_thread_identity)
+        if type(fn) == "function" then pcall(fn, n) end
+    end
+    local function eventRoot()
+        local things = workspace:FindFirstChild("__THINGS")
+        local container = things and things:FindFirstChild("__INSTANCE_CONTAINER")
+        local active = container and container:FindFirstChild("Active")
+        return active and active:FindFirstChild(EVENT_ID)
+    end
+    local function inEvent()
+        local I = Instancing()
+        if I and type(I.IsInInstance) == "function" then
+            local ok, res = pcall(I.IsInInstance, EVENT_ID)
+            if ok then return res == true end
+        end
+        return eventRoot() ~= nil
+    end
+    local function machineModel(name)
+        local root = eventRoot()
+        local interact = root and root:FindFirstChild("INTERACT")
+        local machines = interact and interact:FindFirstChild("Machines")
+        return machines and machines:FindFirstChild(name)
+    end
+    local function rootPart()
+        local c = LocalPlayer.Character
+        return c and c:FindFirstChild("HumanoidRootPart")
+    end
+    local function pivotOf(inst)
+        if not inst then return nil end
+        local ok, cf = pcall(function() return inst:GetPivot() end)
+        if ok then return cf end
+        return nil
+    end
+    local function balance()
+        local C = Currency()
+        if C and type(C.Get) == "function" then
+            local ok, v = pcall(C.Get, COIN_ID)
+            if ok and tonumber(v) then return tonumber(v) end
+        end
+        local T = TreeCmds()
+        if T and type(T.Balance) == "function" then
+            local ok, v = pcall(T.Balance)
+            if ok and tonumber(v) then return tonumber(v) end
+        end
+        return 0
+    end
+
+    local visiting = false
+    local function visit(inst, fn)
+        while visiting do task.wait(0.1) end
+        local hrp = rootPart()
+        local cf = pivotOf(inst)
+        if not (hrp and cf) then return false end
+        visiting = true
+        local back = hrp.CFrame
+        hrp.CFrame = cf * CFrame.new(0, 3, 8)
+        task.wait(0.8)
+        local ok = pcall(fn)
+        task.wait(0.3)
+        local hrp2 = rootPart()
+        if hrp2 and cfg.ReturnAfterVisit then hrp2.CFrame = back end
+        visiting = false
+        return ok
+    end
+    local function needsVisit(msg)
+        if type(msg) ~= "string" then return false end
+        msg = msg:lower()
+        return msg:find("close") or msg:find("near") or msg:find("range")
+            or msg:find("distance") or msg:find("far") or msg:find("machine")
+    end
+
+    local entering = false
+    local function enterEvent()
+        if inEvent() then return true end
+        if entering then return false end
+        local I = Instancing()
+        if not (I and type(I.Enter) == "function") then return false end
+        entering = true
+        setIdentity(2)
+        local ok, err = pcall(I.Enter, EVENT_ID)
+        setIdentity(7)
+        if not ok then
+            entering = false
+            say("Join failed: " .. tostring(err), 5)
+            return false
+        end
+        local t = os.clock()
+        while os.clock() - t < 15 and not inEvent() do task.wait(0.25) end
+        entering = false
+        return inEvent()
+    end
+
+    local function doRoll()
+        if cfg.HideRolls == false then
+            local E = EggCmds()
+            if E and type(E.Roll) == "function" then
+                local ok, success, msg = pcall(E.Roll, EVENT_ID)
+                if ok and success then
+                    stats.Rolls = stats.Rolls + 1
+                    return true
+                end
+                return false, msg
+            end
+        end
+        local ok, success, summary = netInvoke("Rng_Roll_V3")
+        if ok and success then
+            stats.Rolls = stats.Rolls + 1
+            if type(summary) == "table" and tonumber(summary.Coins) then
+                stats.Coins = stats.Coins + tonumber(summary.Coins)
+            end
+            return true
+        end
+        return false, (type(summary) == "string" and summary) or nil
+    end
+
+    local GROUPS = {
+        { key = "Speed", label = "Roll Speed / Roll Count",
+          powers = { "RollSpeed", "AutoRollSpeed", "RollCount", "ExtraEggs" } },
+        { key = "Luck", label = "Luck / Huge, Titanic, Garg Chances",
+          powers = { "Luck", "HugeGate", "HugeLuck", "SerialAdvantage", "ShinyChance", "TitanicGate", "GargGate", "EggFloor" } },
+        { key = "Auto", label = "Auto Roll / Hide Rolls / Auto Dice",
+          powers = { "AutoRoll", "HideRolls", "AutoDiceBuy" } },
+        { key = "Bells", label = "Bells",
+          powers = { "GoldBellInterval", "GoldBellPower", "SilverBellInterval", "SilverBellPower", "GrandBellInterval", "GrandBellPower" } },
+        { key = "Potions", label = "Potions / Crafting",
+          powers = { "Potion_RollFaster", "Potion_MoreCoins", "Potion_GoldRainbow", "Potion_Shiny", "PotionLength", "CraftSpeed", "CraftBatch", "CraftExtra" } },
+        { key = "Merchant", label = "Dice Merchant",
+          powers = { "MerchantSlots", "MerchantRestock", "MerchantDiscount", "MerchantStock", "MerchantDouble" } },
+        { key = "Stations", label = "Stations / Weather",
+          powers = { "StationSlots", "StationRate", "StationSlotsZ2", "StationSlotsZ3", "StationSlotsZ4", "StationSlotsZ5", "WeatherBoost" } },
+    }
+    for _, g in ipairs(GROUPS) do
+        g.set = {}
+        for _, p in ipairs(g.powers) do g.set[p] = true end
+    end
+
+
+    local function owns(id)
+        local T = Tree()
+        if not T then return false end
+        local ok, res = pcall(T.Owns, LocalPlayer, id)
+        return ok and res == true
+    end
+    local function priceOf(id)
+        local T = Tree()
+        if not T then return math.huge end
+        local ok, res = pcall(T.Price, id)
+        if ok and tonumber(res) then return tonumber(res) end
+        return math.huge
+    end
+    local function nodeMatches(node)
+        if cfg.UpgradeAll then return true end
+        if type(node.Powers) == "table" then
+            for power in pairs(node.Powers) do
+                for _, g in ipairs(GROUPS) do
+                    if cfg.UpgradeGroups[g.key] and g.set[power] then return true end
+                end
+            end
+        end
+        return false
+    end
+
+    local function pickUpgrade()
+        local T = Tree()
+        if not T then return nil, "tree module missing" end
+        local TC = TreeCmds()
+        if TC and type(TC.IsLoaded) == "function" then
+            local okL, loaded = pcall(TC.IsLoaded)
+            if okL and not loaded then return nil, "tree not loaded" end
+        end
+        local ok, all = pcall(T.All)
+        if not ok or type(all) ~= "table" then return nil, "tree not readable" end
+        local owned, cache = {}, {}
+        local function ownsCached(id)
+            if owned[id] == nil then owned[id] = owns(id) end
+            return owned[id]
+        end
+        local bestPath, bestCost, bestNode
+        for id, node in pairs(all) do
+            if type(node) == "table" and not node.Root and not ownsCached(id) and nodeMatches(node) then
+                local path, cost, n, guard = {}, 0, node, 0
+                while n and not n.Root and not ownsCached(n.NodeId) and guard < 150 do
+                    table.insert(path, 1, n)
+                    if cache[n.NodeId] == nil then cache[n.NodeId] = priceOf(n.NodeId) end
+                    cost = cost + cache[n.NodeId]
+                    n = n.Parent
+                    guard = guard + 1
+                end
+                if #path > 0 and (not bestPath or cost < bestCost) then
+                    bestPath, bestCost, bestNode = path, cost, node
+                end
+            end
+        end
+        if not bestPath then return nil, "done" end
+        return bestPath[1], bestCost, bestNode
+    end
+
+    local pendingPrice = 0
+    local upgradeFast = false
+    local doneAnnounced = false
+    local function upgradePass()
+        if not inEvent() then return end
+        local node, cost, target = pickUpgrade()
+        if not node then
+            pendingPrice = 0
+            upgradeFast = false
+            if cost == "done" and not doneAnnounced then
+                doneAnnounced = true
+                say("All selected upgrades are unlocked.")
+            end
+            return
+        end
+        doneAnnounced = false
+        local price = priceOf(node.NodeId)
+        pendingPrice = price
+        if balance() < price then
+            upgradeFast = false
+            return
+        end
+        local TC = TreeCmds()
+        local ok, success, msg
+        if TC and type(TC.Unlock) == "function" then
+            ok, success, msg = pcall(TC.Unlock, node.NodeId)
+        else
+            ok, success, msg = invokeCustom("ChristmasRngTree_Buy", node.NodeId)
+        end
+        if ok and success == true then
+            stats.Upgrades = stats.Upgrades + 1
+            upgradeFast = true
+            say("Unlocked: " .. tostring(node.DisplayName or node.NodeId) .. " (" .. shorten(price) .. ")")
+        else
+            upgradeFast = false
+            if type(msg) == "string" then say("Upgrade failed: " .. msg) end
+            task.wait(3)
         end
     end
-    setFeature("VyGumballRush", "upgradeEnabled", selected, "Gumball Rush")
-end })
-eventUpgrades:AddTextbox({ Name = "Custom Priority", Placeholder = "BoothSlots, PadSpeed, BoxDrops, CoinYield, CustomerFlow", Finished = true, Callback = function(v)
-    setFeature("VyGumballRush", "customOrderText", tostring(v or ""), "Gumball Rush")
-end })
-setFeatureToggle(eventUpgrades, "VyGumballRush", "autoLevel", "Auto Level Up", false)
-setFeatureToggle(eventUpgrades, "VyGumballRush", "levelReturn", "Return After Level Up", false)
-setFeatureToggle(eventUpgrades, "VyGumballRush", "allowFallbackLevelPrice", "Use Fallback Level Prices", false)
-eventUpgrades:AddButton({ Name = "Level Up Now", Callback = function() gumballDebug("levelRun", true) end })
 
-local eventBoxes = section(UI.EventTab, "Event Boxes And Selling")
-setFeatureToggle(eventBoxes, "VyGumballRush", "autoCombine", "Auto Combine Selected Boxes", false)
-eventBoxes:AddDropdown({ Name = "Boxes To Combine", Items = GUMBALL_BOXES, Default = GUMBALL_BOXES, Multi = true, Callback = function(v)
-    setFeature("VyGumballRush", "combinePick", numericFlags(v, 1), "Gumball Rush")
-end })
-eventBoxes:AddDropdown({ Name = "Box Blacklist", Items = GUMBALL_LOCK_BOXES, Default = {}, Multi = true, Callback = function(v)
-    setFeature("VyGumballRush", "combineBlacklist", numericFlags(v, 2), "Gumball Rush")
-end })
-eventBoxes:AddSlider({ Name = "Keep In Stock", Min = 0, Max = 200, Default = 0, Decimals = 1, Callback = function(v)
-    setFeature("VyGumballRush", "combineKeep", math.floor(tonumber(v) or 0), "Gumball Rush")
-end })
-eventBoxes:AddButton({ Name = "Combine Boxes Now", Callback = function() gumballDebug("combineRun", true) end })
-setFeatureToggle(eventBoxes, "VyGumballRush", "autoSellBoxes", "Auto Sell Boxes", false)
-eventBoxes:AddButton({ Name = "Save Breakables Zone Position", Callback = function() gumballDebug("saveBreakablesZonePosition") end })
-eventBoxes:AddButton({ Name = "Teleport To Sell Pad", Callback = function() gumballDebug("sellBoxesRun", true) end })
+    local SPOT_FILE = "VyChristmasSpots.json"
+    local HttpService = game:GetService("HttpService")
+    local spots = {}
+    pcall(function() spots = HttpService:JSONDecode(readfile(SPOT_FILE)) end)
+    if type(spots) ~= "table" then spots = {} end
+
+    local function loadedSpot(name)
+        local model = machineModel(name)
+        if not model then return nil end
+        local keeper = model:FindFirstChild("Shopkeeper")
+        local part = keeper and keeper:FindFirstChild("HumanoidRootPart")
+            or model:FindFirstChildWhichIsA("BasePart", true)
+        if not part then return nil end
+        local p = part.Position
+        if not spots[name] then
+            spots[name] = { p.X, p.Y, p.Z }
+            pcall(function() writefile(SPOT_FILE, HttpService:JSONEncode(spots)) end)
+        end
+        return part
+    end
+
+    local function goTo(position)
+        local hrp = rootPart()
+        if not hrp then return end
+        pcall(function() LocalPlayer:RequestStreamAroundAsync(position, 3) end)
+        hrp.CFrame = CFrame.new(position + Vector3.new(0, 4, 8))
+        hrp.AssemblyLinearVelocity = Vector3.zero
+    end
+
+    local function searchPoints()
+        local points = {
+            Vector3.new(-302, 70, 34779),
+            Vector3.new(-335, 68, 34835),
+            Vector3.new(-269, 68, 34885),
+        }
+        local things = workspace:FindFirstChild("__THINGS")
+        local instances = things and things:FindFirstChild("Instances")
+        local event = instances and instances:FindFirstChild(EVENT_ID)
+        for _, obj in ipairs(event and event:GetDescendants() or {}) do
+            if obj:IsA("BasePart") then
+                local far = true
+                for _, p in ipairs(points) do
+                    if (p - obj.Position).Magnitude < 150 then far = false break end
+                end
+                if far then table.insert(points, obj.Position) end
+                if #points >= 25 then break end
+            end
+        end
+        return points
+    end
+
+    local function visitMachine(name, fn)
+        while visiting do task.wait(0.1) end
+        local start = rootPart()
+        if not start then return false end
+        visiting = true
+        local back = start.CFrame
+        local ok, found = pcall(function()
+            local saved = spots[name]
+            if saved then goTo(Vector3.new(saved[1], saved[2], saved[3])) task.wait(0.5) end
+            local part = loadedSpot(name)
+            if not part then
+                for _, point in ipairs(searchPoints()) do
+                    goTo(point)
+                    task.wait(0.6)
+                    part = loadedSpot(name)
+                    if part then break end
+                end
+            end
+            if not part then return false end
+            goTo(part.Position)
+            task.wait(0.8)
+            local net = netRemote("Machines: Mark Approached")
+            if net then net:FireServer(name) end
+            fn()
+            task.wait(0.3)
+            return true
+        end)
+        local hrp = rootPart()
+        if hrp and cfg.ReturnAfterVisit then hrp.CFrame = back end
+        visiting = false
+        return ok and found == true
+    end
+
+    local function sellPass(force)
+        if not inEvent() then return false end
+        local PetItem, MU = PetItemMod(), MerchantUtil()
+        if not (PetItem and MU) then return false end
+        local okAll, pets = pcall(function() return PetItem:All() end)
+        if not okAll or type(pets) ~= "table" then return false end
+        local maxSell = 500
+        local FF = FFlagsMod()
+        if FF and FF.GetNumber and FF.Keys then
+            pcall(function()
+                local n = FF.GetNumber(FF.Keys.ChristmasRng_SellMax)
+                if tonumber(n) and n > 0 then maxSell = n end
+            end)
+        end
+        local selection, total = {}, 0
+        for _, pet in pairs(pets) do
+            if total >= maxSell then break end
+            local okR, refusal = pcall(MU.Refusal, pet)
+            if okR and refusal == nil then
+                local variant = false
+                pcall(function() variant = pet:IsGolden() or pet:IsRainbow() or pet:IsShiny() end)
+                if cfg.SellVariants or not variant then
+                    local amount = 1
+                    pcall(function() amount = pet:GetAmount() end)
+                    local sellAmt = math.min((tonumber(amount) or 1) - cfg.SellKeep, maxSell - total)
+                    if sellAmt > 0 then
+                        local uid
+                        pcall(function() uid = pet:GetUID() end)
+                        if uid then
+                            selection[uid] = sellAmt
+                            total = total + sellAmt
+                        end
+                    end
+                end
+            end
+        end
+        if total == 0 or (not force and total < cfg.SellThreshold) then return false end
+        local ok, success, msg
+        if not visitMachine(PET_MACHINE, function() ok, success, msg = invokeCustom("ChristmasRng_SellPets", selection) end) then
+            say("Sell failed: could not reach the Pet Merchant")
+            return false
+        end
+        if ok and success == true then
+            stats.Sold = stats.Sold + total
+            say("Sold " .. tostring(total) .. " pets to the Pet Merchant.")
+            return true
+        end
+        if type(msg) == "string" then say("Sell failed: " .. msg) end
+        return false
+    end
+
+    local KINDS = { "RollFaster", "MoreCoins", "GoldRainbow", "Shiny" }
+    local KIND_LABEL = {
+        RollFaster = "Roll Faster Potion",
+        MoreCoins = "More Coins Potion",
+        GoldRainbow = "Golden & Rainbow Potion",
+        Shiny = "Shiny Potion",
+    }
+    local NODE_POTION = {}
+    local NODES = {
+        RollFaster = { 700, 701, 702 }, MoreCoins = { 703, 704, 705 },
+        GoldRainbow = { 706, 707, 708 }, Shiny = { 709, 710, 711 },
+    }
+    for kind, list in pairs(NODES) do
+        for tier, id in ipairs(list) do NODE_POTION[id] = { kind = kind, tier = tier } end
+    end
+
+    local function recipeKindTier(recipe)
+        local info = NODE_POTION[recipe.RequiredUpgradeId]
+        if info then return info.kind, info.tier end
+        local result = recipe.Result or recipe.Reward or recipe.Output
+        if result ~= nil then
+            local id, tier
+            pcall(function() id = result:GetId() end)
+            pcall(function() tier = tonumber(result._data and result._data.tn) end)
+            if type(id) == "string" then
+                for _, kind in ipairs(KINDS) do
+                    if id:find(kind, 1, true) then return kind, tier or 1 end
+                end
+            end
+        end
+        return nil
+    end
+
+    local recipeBackoff = {}
+    local function craftPass()
+        if not inEvent() then return end
+        local D = DirectoryMod()
+        local machines = D and D.HalloweenCraftingMachines
+        if type(machines) ~= "table" then return end
+        local machine
+        for _, m in pairs(machines) do
+            if type(m) == "table" and m.MachineName == POTION_MACHINE then machine = m break end
+        end
+        if not (machine and type(machine.Recipes) == "table") then return end
+        local machineId = machine._id
+
+        local qok, queue = netInvoke("HalloweenCraftingMachine_GetQueue")
+        if not (qok and type(queue) == "table") then queue = {} end
+        local busy = {}
+        for _, entry in ipairs(queue) do
+            if type(entry) == "table" and entry.MachineId == machineId then
+                if (tonumber(entry.Remaining) or 0) <= 0 then
+                    local cok, csuccess = netInvoke("HalloweenCraftingMachine_Claim", entry.UID)
+                    if cok and csuccess then
+                        stats.Crafted = stats.Crafted + 1
+                        say("Potion claimed.")
+                    end
+                else
+                    busy[entry.RecipeIndex] = true
+                end
+            end
+        end
+
+        for _, kind in ipairs(KINDS) do
+            if cfg.Potions[kind] then
+                local wantTier = tonumber(tostring(cfg.CraftTier):match("%d"))
+                local bestIdx, bestTier
+                for idx, recipe in pairs(machine.Recipes) do
+                    local rk, rt = recipeKindTier(recipe)
+                    if rk == kind then
+                        local locked = false
+                        if recipe.RequiredUpgradeId ~= nil then
+                            local hok, has = false, false
+                            if machine.HasUpgrade then hok, has = pcall(machine.HasUpgrade, nil, recipe.RequiredUpgradeId) end
+                            locked = not (hok and has == true)
+                        end
+                        if not locked and (wantTier == nil or rt == wantTier) then
+                            if not bestTier or (rt or 0) > bestTier then bestIdx, bestTier = idx, rt or 0 end
+                        end
+                    end
+                end
+                if bestIdx and not busy[bestIdx] and (recipeBackoff[bestIdx] or 0) < os.clock() then
+                    local sok, success, msg = netInvoke("HalloweenCraftingMachine_StartCraft", machineId, bestIdx, nil)
+                    if sok and success then
+                        say("Crafting " .. KIND_LABEL[kind] .. " (tier " .. tostring(bestTier) .. ")")
+                    else
+                        recipeBackoff[bestIdx] = os.clock() + 25
+                        if sok and type(msg) == "string" then stats.Last = "Craft: " .. msg end
+                    end
+                    task.wait(0.4)
+                end
+            end
+        end
+    end
+
+    local function consumePass()
+        if not inEvent() then return end
+        local S = SaveMod()
+        local data = S and S.Get and S.Get()
+        local inv = data and data.Inventory and data.Inventory.Consumable
+        if type(inv) ~= "table" then return end
+        local P = Perks()
+        for _, kind in ipairs(KINDS) do
+            if cfg.Potions[kind] then
+                local active = 0
+                local weather = false
+                if P then
+                    local ok, t = pcall(P.PotionTier, LocalPlayer, kind)
+                    if ok and tonumber(t) then active = tonumber(t) end
+                    if cfg.SkipWeather and P.Source then
+                        local ok2, src = pcall(P.Source, LocalPlayer, kind)
+                        weather = ok2 and src == "Weather"
+                    end
+                end
+                if active <= 0 and not weather then
+                    local wantId = "ChristmasRng " .. kind .. " Potion"
+                    local bestUid, bestTier
+                    for uid, item in pairs(inv) do
+                        if type(item) == "table" and item.id == wantId and (tonumber(item._am) or 1) > 0 then
+                            local tn = tonumber(item.tn) or 1
+                            if not bestTier
+                                or (cfg.ConsumeTier == "Highest" and tn > bestTier)
+                                or (cfg.ConsumeTier == "Lowest" and tn < bestTier) then
+                                bestUid, bestTier = uid, tn
+                            end
+                        end
+                    end
+                    if bestUid then
+                        local ok, success = netInvoke("Consumables_Consume", bestUid, 1)
+                        if ok and success ~= false then
+                            stats.Drunk = stats.Drunk + 1
+                            say("Drank " .. KIND_LABEL[kind] .. " (tier " .. tostring(bestTier) .. ")")
+                            task.wait(0.6)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local elfFound = false
+    local function elfPass()
+        if not inEvent() then return end
+        local E = ElfUtil()
+        if E and type(E.FoundToday) == "function" then
+            local ok, found = pcall(E.FoundToday, LocalPlayer)
+            if ok and found == true then
+                elfFound = true
+                stats.Elf = true
+                return
+            end
+        end
+        elfFound = false
+        stats.Elf = false
+        local ok, success, msg = invokeCustom("ChristmasRng_ElfFind")
+        if ok and success == true then
+            elfFound, stats.Elf = true, true
+            say("Elf found - Huge Plenty Fox unlocked for today!")
+            return
+        end
+        local things = workspace:FindFirstChild("__THINGS")
+        local elf = things and things:FindFirstChild("ChristmasRngElf")
+        if elf then
+            visit(elf, function()
+                local cd = elf:FindFirstChildWhichIsA("ClickDetector", true)
+                if cd and type(fireclickdetector) == "function" then pcall(fireclickdetector, cd) end
+                task.wait(0.3)
+                local ok2, success2 = invokeCustom("ChristmasRng_ElfFind")
+                if ok2 and success2 == true then elfFound, stats.Elf = true, true end
+            end)
+            if elfFound then say("Elf found - Huge Plenty Fox unlocked for today!") end
+        elseif type(msg) == "string" then
+            stats.Last = "Elf: " .. msg
+        end
+    end
+
+    local function findMegaChest()
+        local things = workspace:FindFirstChild("__THINGS")
+        if not things then return nil end
+        for _, folderName in ipairs({ "Breakables", "AnimatedBreakables" }) do
+            local folder = things:FindFirstChild(folderName)
+            if folder then
+                for _, child in ipairs(folder:GetChildren()) do
+                    local okA, id = pcall(function() return child:GetAttribute("BreakableID") end)
+                    if okA and id == MEGA_CHEST_ID then return child end
+                    for _, sub in ipairs(child:GetChildren()) do
+                        local okB, id2 = pcall(function() return sub:GetAttribute("BreakableID") end)
+                        if okB and id2 == MEGA_CHEST_ID then return sub end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    local megaBack = nil
+    local megaUp = false
+    local function megaSpawn()
+        local things = workspace:FindFirstChild("__THINGS")
+        local instances = things and things:FindFirstChild("Instances")
+        local event = instances and instances:FindFirstChild(EVENT_ID)
+        local spawns = event and event:FindFirstChild("BREAKABLE_SPAWNS")
+        local spot = spawns and spawns:FindFirstChild("RngMegaChest")
+        if spot and not spot:IsA("PVInstance") then
+            spot = spot:FindFirstChildWhichIsA("PVInstance", true)
+        end
+        return spot
+    end
+    local function megaWait()
+        local things = workspace:FindFirstChild("__THINGS")
+        local instances = things and things:FindFirstChild("Instances")
+        local event = instances and instances:FindFirstChild(EVENT_ID)
+        local spawns = event and event:FindFirstChild("BREAKABLE_SPAWNS")
+        local anchor = spawns and spawns:FindFirstChild("RngMegaChest")
+        local nextAt = anchor and anchor:GetAttribute("ChristmasRngNextAt")
+        if type(nextAt) ~= "number" then return nil end
+        return nextAt - workspace:GetServerTimeNow()
+    end
+    local function megaPass()
+        if not inEvent() or visiting then return end
+        local chest = findMegaChest()
+        local left = megaWait()
+        local hrp = rootPart()
+        if not hrp then return end
+        local available = chest ~= nil or (left ~= nil and left <= 0)
+        if left and left > 0 then available = false end
+        if not available then
+            megaUp = false
+            if left and left > 0 then stats.Last = "Mega Chest in " .. math.ceil(left) .. "s" end
+            if megaBack then
+                hrp.CFrame = megaBack
+                megaBack = nil
+            end
+            return
+        end
+        local cf = pivotOf(chest or megaSpawn())
+        if not cf then return end
+        if not megaUp then
+            megaUp = true
+            megaBack = hrp.CFrame
+            stats.Mega = stats.Mega + 1
+            say("Mega Chest is up - teleporting.")
+        end
+        if (hrp.Position - cf.Position).Magnitude > 30 then
+            hrp.CFrame = cf * CFrame.new(0, 3, 9)
+        end
+    end
+
+
+    local ZONES = {
+        { n = 2, label = "Auto Break Peppermint Factory Luck Chest", id = nil },
+        { n = 3, label = "Auto Break Gingerbread Castle Luck Chest", id = "ChristmasRng Wreath Chest" },
+        { n = 4, label = "Auto Break Golden Bells Luck Chest", id = "ChristmasRng Bell Chest" },
+        { n = 5, label = "Auto Break Snow Globe Luck Chest", id = nil },
+    }
+    local ZONE_MAX_DIST = 1
+    local zoneBack, zoneUp, zoneLastTp = nil, nil, 0
+    local zoneSeen = {}
+
+    local function zoneMarkers()
+        local root = eventRoot()
+        local interact = root and root:FindFirstChild("INTERACT")
+        local lc = interact and interact:FindFirstChild("LuckChests")
+        local out = {}
+        if not lc then return out end
+        for _, z in ipairs(ZONES) do
+            local m = lc:FindFirstChild("Zone" .. z.n)
+            if m and m:IsA("BasePart") then out[z.n] = m end
+        end
+        return out
+    end
+
+    local function findZoneChest()
+        local things = workspace:FindFirstChild("__THINGS")
+        local folder = things and things:FindFirstChild("Breakables")
+        if not folder then return nil end
+        local markers = zoneMarkers()
+        for _, obj in ipairs(folder:GetChildren()) do
+            local okA, parent = pcall(function() return obj:GetAttribute("ParentID") end)
+            local okB, bid = pcall(function() return obj:GetAttribute("BreakableID") end)
+            if okA and okB and parent == EVENT_ID and type(bid) == "string"
+                and bid:lower():find("chest", 1, true) and (obj:IsA("Model") or obj:IsA("BasePart")) then
+                local pos = pivotOf(obj)
+                pos = pos and pos.Position
+                if pos then
+                    local bestZone, bestDist
+                    for _, z in ipairs(ZONES) do
+                        local m = markers[z.n]
+                        if m then
+                            local d = (pos - m.Position).Magnitude
+                            if not bestDist or d < bestDist then bestZone, bestDist = z, d end
+                        end
+                    end
+                    if bestZone and bestDist <= ZONE_MAX_DIST and (not bestZone.id or bestZone.id == bid)
+                        and cfg.AutoZone[bestZone.n] then
+                        if not zoneSeen[obj] then
+                            zoneSeen[obj] = true
+                            stats.Last = "Zone " .. bestZone.n .. " chest found (" .. bid .. ")"
+                        end
+                        return obj, bestZone
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    local function zonePass()
+        if not inEvent() or visiting or megaUp then return end
+        local hrp = rootPart()
+        if not hrp then return end
+        local chest, zone = findZoneChest()
+        if not chest then
+            if zoneBack then
+                hrp.CFrame = zoneBack
+                zoneBack, zoneUp = nil, nil
+            end
+            return
+        end
+        local cf = pivotOf(chest)
+        if not cf then return end
+        if not zoneBack then
+            zoneBack = hrp.CFrame
+            say("Zone " .. zone.n .. " Luck Chest is up - teleporting.")
+        end
+        zoneUp = zone.n
+        if (hrp.Position - cf.Position).Magnitude > 30 or os.clock() - zoneLastTp > 15 then
+            zoneLastTp = os.clock()
+            hrp.CFrame = cf * CFrame.new(0, 5, 0)
+        end
+    end
+
+    local function loop(name, interval, enabled, fn)
+        task.spawn(function()
+            while alive() do
+                if enabled() then
+                    local ok, err = pcall(fn)
+                    if not ok then stats.Last = name .. " error: " .. tostring(err) end
+                end
+                local wait = type(interval) == "function" and interval() or interval
+                task.wait(wait)
+            end
+        end)
+    end
+
+    local joinFails = 0
+    loop("Join", 8, function() return cfg.AutoJoin end, function()
+        if inEvent() then joinFails = 0 return end
+        if joinFails >= 3 then
+            joinFails = 0
+            task.wait(60)
+            return
+        end
+        if not enterEvent() then joinFails = joinFails + 1 end
+    end)
+
+    local MAX_ROLL_THREADS = 12
+    for idx = 1, MAX_ROLL_THREADS do
+        task.spawn(function()
+            while alive() do
+                if cfg.AutoRoll and idx <= cfg.RollThreads and inEvent() then
+                    local ok, success = pcall(doRoll)
+                    if ok and success then
+                        if cfg.RollDelay > 0 then task.wait(cfg.RollDelay) else task.wait() end
+                    else
+                        task.wait(0.15)
+                    end
+                else
+                    task.wait(0.4)
+                end
+            end
+        end)
+    end
+
+    loop("Upgrades", function() return upgradeFast and 0.4 or 3 end,
+        function() return cfg.AutoUpgrades end, upgradePass)
+    loop("Sell", function() return cfg.SellInterval end, function() return cfg.AutoSell end, function() sellPass(false) end)
+    loop("Craft", 5, function() return cfg.AutoCraft end, craftPass)
+    loop("Consume", 4, function() return cfg.AutoConsume end, consumePass)
+    loop("Elf", function() return elfFound and 120 or 20 end, function() return cfg.AutoElf end, elfPass)
+    loop("Mega", 1.5, function() return cfg.AutoMega end, megaPass)
+    loop("ZoneChests", 1, function()
+        for _, z in ipairs(ZONES) do if cfg.AutoZone[z.n] then return true end end
+        return false
+    end, zonePass)
+
+    local function toggle(sec, name, default, cb)
+        return sec:AddToggle({ Name = name, Default = default == true, Callback = function(v) cb(v == true) end })
+    end
+
+    local subMain = mkSubTab(UI.EventTab, "Main")
+    local subUp = mkSubTab(UI.EventTab, "Shop & Upgrades")
+    local subPets = mkSubTab(UI.EventTab, "Pets & Potions")
+    local subDaily = mkSubTab(UI.EventTab, "Daily & Chests")
+    UI.EventSubTab = subMain
+
+    local evMain = section(subMain, "Christmas RNG")
+    local statusLabel = label(evMain, "Starting...")
+    evMain:AddButton({ Name = "Join Christmas RNG", Callback = function()
+        task.spawn(function()
+            if enterEvent() then say("Inside Christmas RNG.") end
+        end)
+    end })
+    toggle(evMain, "Auto Join / Stay In Event", cfg.AutoJoin, function(v) cfg.AutoJoin = v end)
+
+    local evRoll = section(subMain, "Rolling")
+    toggle(evRoll, "Auto Roll", cfg.AutoRoll, function(v) cfg.AutoRoll = v end)
+    toggle(evRoll, "Hide Rolls Animation (No Pet Animation)", cfg.HideRolls, function(v) cfg.HideRolls = v end)
+    evRoll:AddSlider({ Name = "Roll Delay (0 = max speed)", Min = 0, Max = 2, Default = cfg.RollDelay, Decimals = 0.01, Suffix = "s",
+        Callback = function(v) cfg.RollDelay = tonumber(v) or 0 end })
+    evRoll:AddSlider({ Name = "Parallel Rolls (Threads)", Min = 1, Max = MAX_ROLL_THREADS, Default = cfg.RollThreads, Decimals = 1,
+        Callback = function(v) cfg.RollThreads = math.clamp(math.floor(tonumber(v) or 1), 1, MAX_ROLL_THREADS) end })
+
+    local evTimers = section(subMain, "Chest Timers")
+    local timerLabels = {}
+    local TIMER_SOURCES = {
+        { name = "Mega Chest", index = 94 },
+        { name = "Zone 2 Peppermint Factory", index = 96 },
+        { name = "Zone 3 Gingerbread Castle", index = 95 },
+        { name = "Zone 4 Golden Bells", path = "ChestTimer", nth = 1 },
+        { name = "Zone 5 Snow Globe", path = "ChestTimer", nth = 2 },
+    }
+    local timerCache = {}
+    local function resolveTimerGui(src)
+        local cached = timerCache[src.name]
+        if cached and cached.Parent then return cached end
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if not pg then return nil end
+        local gui
+        if src.path then
+            local n = 0
+            for _, child in ipairs(pg:GetChildren()) do
+                if child.Name == src.path then
+                    n = n + 1
+                    if n == (src.nth or 1) then gui = child break end
+                end
+            end
+        end
+        if not gui and src.index then gui = pg:GetChildren()[src.index] end
+        if gui then timerCache[src.name] = gui end
+        return gui
+    end
+    local function readTimerText(gui)
+        local function pick(o)
+            if (o:IsA("TextLabel") or o:IsA("TextButton")) and type(o.Text) == "string" then
+                local t = o.Text:gsub("<[^>]+>", "")
+                if t:find("%d+:%d+") or t:find("%d+%s*[hms]%f[%A]") then return (t:gsub("^%s+", ""):gsub("%s+$", "")) end
+            end
+        end
+        local r = pick(gui)
+        if r then return r end
+        for _, o in ipairs(gui:GetDescendants()) do
+            r = pick(o)
+            if r then return r end
+        end
+        return nil
+    end
+    local function timerText(src)
+        local gui = resolveTimerGui(src)
+        local text
+        if gui then
+            local ok, r = pcall(readTimerText, gui)
+            if ok then text = r end
+        end
+        if not text and src.name == "Mega Chest" then
+            local left = megaWait()
+            if left then text = left > 0 and string.format("Back in %d:%02d", math.floor(left / 60), math.floor(left % 60)) or "UP" end
+        end
+        return text or (gui and "-" or "not found"), gui
+    end
+    for _, src in ipairs(TIMER_SOURCES) do
+        timerLabels[src.name] = label(evTimers, src.name .. ": ...")
+    end
+    task.spawn(function()
+        while alive() do
+            for _, src in ipairs(TIMER_SOURCES) do
+                local text = timerText(src)
+                pcall(function() timerLabels[src.name]:SetText(src.name .. ": " .. tostring(text)) end)
+            end
+            task.wait(1)
+        end
+    end)
+
+    local function multi(sec, name, items, defaults, cb)
+        sec:AddDropdown({ Name = name, Items = items, Default = defaults, Multi = true, Callback = function(v)
+            local picked = {}
+            for _, item in ipairs(type(v) == "table" and v or {}) do picked[item] = true end
+            cb(picked)
+        end })
+    end
+
+    local evDice = section(subUp, "Dice Merchant")
+    toggle(evDice, "Auto Buy Dice", cfg.AutoDice, function(v)
+        if v == cfg.AutoDice then return end
+        cfg.AutoDice = v
+        task.spawn(function()
+            local ok, success = invokeCustom("ChristmasRng_AutoDiceBuy", v)
+            if ok and success == true then
+                say("In-game Auto Dice Buy " .. (v and "enabled." or "disabled."))
+            else
+                say("In-game Auto Dice Buy was refused by the game.")
+            end
+        end)
+    end)
+
+    local evUp = section(subUp, "Upgrades")
+    toggle(evUp, "Auto Buy Upgrades", cfg.AutoUpgrades, function(v) cfg.AutoUpgrades = v end)
+    local groupNames, groupDefaults = {}, {}
+    for _, g in ipairs(GROUPS) do
+        table.insert(groupNames, g.label)
+        if cfg.UpgradeGroups[g.key] then table.insert(groupDefaults, g.label) end
+    end
+    multi(evUp, "Upgrade Categories", groupNames, groupDefaults, function(picked)
+        for _, g in ipairs(GROUPS) do cfg.UpgradeGroups[g.key] = picked[g.label] == true end
+    end)
+    toggle(evUp, "Buy Everything (Cheapest Path First)", cfg.UpgradeAll, function(v) cfg.UpgradeAll = v end)
+    evUp:AddButton({ Name = "Show Next Upgrade", Callback = function()
+        local node, cost = pickUpgrade()
+        if node then
+            say("Next: " .. tostring(node.DisplayName or node.NodeId) .. " for " .. shorten(priceOf(node.NodeId))
+                .. " (path " .. shorten(cost) .. ", you have " .. shorten(balance()) .. ")", 6)
+        else
+            say("No upgrade left in the selected groups (" .. tostring(cost) .. ").", 5)
+        end
+    end })
+
+    local evSell = section(subPets, "Auto Sell Pets (Pet Merchant)")
+    toggle(evSell, "Auto Sell Pets", cfg.AutoSell, function(v) cfg.AutoSell = v end)
+    evSell:AddSlider({ Name = "Keep Per Pet", Min = 0, Max = 50, Default = cfg.SellKeep, Decimals = 1,
+        Callback = function(v) cfg.SellKeep = math.floor(tonumber(v) or 0) end })
+    evSell:AddSlider({ Name = "Sell When At Least", Min = 1, Max = 500, Default = cfg.SellThreshold, Decimals = 1,
+        Callback = function(v) cfg.SellThreshold = math.floor(tonumber(v) or 1) end })
+    evSell:AddSlider({ Name = "Check Every", Min = 5, Max = 300, Default = cfg.SellInterval, Decimals = 1, Suffix = "s",
+        Callback = function(v) cfg.SellInterval = tonumber(v) or 30 end })
+    toggle(evSell, "Also Sell Golden / Rainbow / Shiny", cfg.SellVariants, function(v) cfg.SellVariants = v end)
+    evSell:AddButton({ Name = "Sell Now", Callback = function()
+        task.spawn(function()
+            if not sellPass(true) then say("Nothing to sell right now.") end
+        end)
+    end })
+    label(evSell, "Huge / Titanic / Gargantuan, locked and untradable pets are never sold.")
+
+    local evPot = section(subPets, "Potions")
+    local kindNames, kindDefaults = {}, {}
+    for _, kind in ipairs(KINDS) do
+        table.insert(kindNames, KIND_LABEL[kind])
+        if cfg.Potions[kind] then table.insert(kindDefaults, KIND_LABEL[kind]) end
+    end
+    multi(evPot, "Potions To Use", kindNames, kindDefaults, function(picked)
+        for _, kind in ipairs(KINDS) do cfg.Potions[kind] = picked[KIND_LABEL[kind]] == true end
+    end)
+    toggle(evPot, "Auto Potion Crafting", cfg.AutoCraft, function(v) cfg.AutoCraft = v end)
+    evPot:AddDropdown({ Name = "Craft Tier", Items = { "Highest Unlocked", "Tier 1", "Tier 2", "Tier 3" },
+        Default = cfg.CraftTier, Callback = function(v) cfg.CraftTier = tostring(v) end })
+    toggle(evPot, "Auto Consumables (Drink Wanted Potions)", cfg.AutoConsume, function(v) cfg.AutoConsume = v end)
+    evPot:AddDropdown({ Name = "Drink Tier", Items = { "Highest", "Lowest" },
+        Default = cfg.ConsumeTier, Callback = function(v) cfg.ConsumeTier = tostring(v) end })
+    toggle(evPot, "Skip Potion While Same Weather Is Active", cfg.SkipWeather, function(v) cfg.SkipWeather = v end)
+
+    local evDaily = section(subDaily, "Elf")
+    toggle(evDaily, "Auto Find Elf", cfg.AutoElf, function(v) cfg.AutoElf = v end)
+    evDaily:AddButton({ Name = "Find Elf Now", Callback = function()
+        task.spawn(function()
+            elfPass()
+            if not elfFound then say("Elf not found yet (see status).", 5) end
+        end)
+    end })
+
+    local evMega = section(subDaily, "Mega Chest")
+    toggle(evMega, "Auto Break Mega Chest (Teleport To It)", cfg.AutoMega, function(v) cfg.AutoMega = v end)
+    label(evMega, "Teleports only while the chest is up - turn on the Farming tab features to break it.")
+
+    local evZone = section(subDaily, "Luck Chests (Zones 2-5)")
+    for _, z in ipairs(ZONES) do
+        toggle(evZone, z.label, cfg.AutoZone[z.n], function(v) cfg.AutoZone[z.n] = v end)
+    end
+    label(evZone, "Teleports above the chest while it is up, then returns you. Turn on Farming tab features to break it.")
+
+    task.spawn(function()
+        while alive() do
+            local text = string.format(
+                "In event: %s  |  RNG Coins: %s\nRolls: %d  Upgrades: %d  Sold: %d\nPotions crafted: %d  drunk: %d  |  Elf: %s  Mega: %d\n%s",
+                inEvent() and "yes" or "no", shorten(balance()),
+                stats.Rolls, stats.Upgrades, stats.Sold,
+                stats.Crafted, stats.Drunk, stats.Elf and "found" or "not yet", stats.Mega,
+                tostring(stats.Last))
+            pcall(function() statusLabel:SetText(text) end)
+            task.wait(2)
+        end
+    end)
+
+    task.spawn(function()
+        task.wait(1.5)
+        if alive() and cfg.AutoJoin and not inEvent() then enterEvent() end
+    end)
+
+    genv.VyChristmasRng = {
+        Config = cfg, Stats = stats,
+        Join = enterEvent, SellNow = function() return sellPass(true) end,
+        Upgrade = pickUpgrade,
+    }
+end
+setupChristmasRngEvent()
+
 
 local eggMain = section(UI.EggTab, "Egg Hatching")
 eggMain:AddDropdown({ Name = "Auto Hatch", Items = GUMBALL_HATCH_MODES, Default = GUMBALL_HATCH_MODES[1], Callback = function(v)
@@ -2728,17 +3727,218 @@ buffSection:AddToggle({ Name = "Auto Use Toys", Default = false, Callback = setA
 
 local farm = section(UI.FarmTab, "All-World Breakables")
 label(farm, "Farming works in every supported world and breakable area.")
-farm:AddButton({ Name = "Load Farming Engine", Callback = startUniversalFarming })
-farm:AddToggle({ Name = "Auto Farm Breakables", Default = false, Callback = function(v) setFarmingFeature("autoFarm", v) end })
-farm:AddToggle({ Name = "Fast Farm", Default = false, Callback = function(v) setFarmingFeature("fastFarm", v) end })
-farm:AddToggle({ Name = "Auto Tap Breakables", Default = false, Callback = function(v) setFarmingFeature("autoTap", v) end })
-farm:AddDropdown({ Name = "Auto Tap Mode", Items = GUMBALL_TAP_MODES, Default = GUMBALL_TAP_MODES[1], Callback = function(v)
-    local mode = tostring(v) == "Random" and "Random (Current Area)" or "Nearest"
-    setFarmingFeature("tapMode", mode)
-end })
-farm:AddToggle({ Name = "Auto Collect Orbs", Default = false, Callback = function(v) setFarmingFeature("autoOrbs", v) end })
+do
+    local tapOn, tapMode, tapRange, loopId = false, GUMBALL_TAP_MODES[1], 80, 0
+
+    local function tapNearby()
+        local net = ReplicatedStorage:FindFirstChild("Network")
+        local remote = net and net:FindFirstChild("Breakables_PlayerDealDamage")
+        local things = workspace:FindFirstChild("__THINGS")
+        local folder = things and things:FindFirstChild("Breakables")
+        local character = LocalPlayer.Character
+        local hrp = character and character:FindFirstChild("HumanoidRootPart")
+        if not (remote and folder and hrp) then return end
+        for _, model in ipairs(folder:GetChildren()) do
+            local uid = model:GetAttribute("BreakableUID")
+            if uid and model:IsA("Model") and (model:GetPivot().Position - hrp.Position).Magnitude <= tapRange then
+                remote:FireServer(tostring(uid))
+            end
+        end
+    end
+
+    local function apply()
+        loopId = loopId + 1
+        local mine = loopId
+        local nearest = tapOn and tapMode == GUMBALL_TAP_MODES[1]
+        if tapOn and not nearest then
+            setFarmingFeature("tapMode", "Random (Current Area)")
+            setFarmingFeature("autoTap", true)
+        elseif genv.VyGumballRush then
+            setFarmingFeature("autoTap", false)
+        end
+        if not nearest then return end
+        task.spawn(function()
+            while mine == loopId and state.alive == true do
+                pcall(tapNearby)
+                task.wait(0.07)
+            end
+        end)
+    end
+
+    local fastOn, fastId, lastAssign, lastSend = false, 0, {}, 0
+
+    local function fastFarmTick()
+        local net = ReplicatedStorage:FindFirstChild("Network")
+        local things = workspace:FindFirstChild("__THINGS")
+        local folder = things and things:FindFirstChild("Breakables")
+        local character = LocalPlayer.Character
+        local hrp = character and character:FindFirstChild("HumanoidRootPart")
+        if not (net and folder and hrp) then return end
+        local PlayerPet = require(ReplicatedStorage.Library.Client.PlayerPet)
+        local Frontend = require(ReplicatedStorage.Library.Client.BreakableFrontend)
+
+        local pets = {}
+        for euid in pairs(PlayerPet.GetByPlayer()) do pets[#pets + 1] = euid end
+        if #pets == 0 then return end
+
+        local infos, chests = {}, {}
+        for _, model in ipairs(folder:GetChildren()) do
+            local uid = model:GetAttribute("BreakableUID")
+            if uid and model:IsA("Model") and (model:GetPivot().Position - hrp.Position).Magnitude <= tapRange then
+                local ok, b = pcall(Frontend.Get, uid)
+                b = ok and type(b) == "table" and b or {}
+                local info = { uid = tostring(uid), health = tonumber(b.health) or tonumber(b.maxHealth) or math.huge }
+                if info.health > 0 then
+                    infos[#infos + 1] = info
+                    if tostring(b.class or "Normal") ~= "Normal" then chests[#chests + 1] = info end
+                end
+            end
+        end
+        if #infos == 0 then return end
+
+        local ordered = #chests > 0 and chests or infos
+        table.sort(ordered, function(a, b)
+            if a.health ~= b.health then return a.health < b.health end
+            return a.uid < b.uid
+        end)
+
+        local map, changed = {}, false
+        for index, euid in ipairs(pets) do
+            map[euid] = ordered[((index - 1) % #ordered) + 1].uid
+            if lastAssign[euid] ~= map[euid] then changed = true end
+        end
+        lastAssign = map
+
+        local damage = net:FindFirstChild("Breakables_PlayerDealDamage")
+        if damage then damage:FireServer(ordered[1].uid) end
+        if changed or os.clock() - lastSend > 1 then
+            lastSend = os.clock()
+            local join = net:FindFirstChild("Breakables_JoinPetBulk")
+            if join then join:FireServer(map) end
+        end
+    end
+
+    farm:AddToggle({ Name = "Fast Farm (Efficient)", Default = false, Callback = function(v)
+        fastOn = v == true
+        fastId = fastId + 1
+        lastAssign = {}
+        local mine = fastId
+        if not fastOn then return end
+        task.spawn(function()
+            while mine == fastId and state.alive == true do
+                local ok, err = pcall(fastFarmTick)
+                if not ok then warn("[VY HUB] Fast Farm: " .. tostring(err)) end
+                task.wait(ok and 0.2 or 3)
+            end
+        end)
+    end })
+
+    farm:AddToggle({ Name = "Auto Tap Breakables", Default = false, Callback = function(v)
+        tapOn = v == true
+        apply()
+    end })
+    farm:AddDropdown({ Name = "Auto Tap Mode", Items = GUMBALL_TAP_MODES, Default = GUMBALL_TAP_MODES[1], Callback = function(v)
+        tapMode = tostring(v)
+        if tapOn then apply() end
+    end })
+    farm:AddSlider({ Name = "Tap / Fast Farm Range", Min = 20, Max = 200, Default = tapRange, Decimals = 1, Suffix = " studs",
+        Callback = function(v) tapRange = tonumber(v) or tapRange end })
+end
+do
+    local orbsOn, orbsId, orbMap = false, 0, nil
+
+    local function findOrbMap()
+        if orbMap then return orbMap end
+        local ok, map = pcall(function()
+            local client = ReplicatedStorage.Library.Client
+            local mod = client:FindFirstChild("OrbCmds")
+            if not mod or type(getsenv) ~= "function" then return nil end
+            local env = getsenv(mod)
+            local fn = type(env) == "table" and env.ProcessCreate or nil
+            if type(fn) ~= "function" and type(getgc) == "function" then
+                for _, f in ipairs(getgc(false)) do
+                    if type(f) == "function" and debug.info(f, "n") == "ProcessCreate" then
+                        fn = f
+                        break
+                    end
+                end
+            end
+            if type(fn) ~= "function" then return nil end
+            for _, up in pairs(debug.getupvalues(fn)) do
+                if type(up) == "table" then
+                    local strKeys = false
+                    for k in pairs(up) do
+                        if type(k) == "string" then
+                            strKeys = true
+                            break
+                        end
+                    end
+                    if not strKeys then return up end
+                end
+            end
+            return nil
+        end)
+        if ok and type(map) == "table" then orbMap = map end
+        return orbMap
+    end
+
+    local function orbTick()
+        local map = findOrbMap()
+        if not map then return false end
+        local now = workspace:GetServerTimeNow()
+        for _, orb in pairs(map) do
+            if type(orb) == "table" and not orb._collected and not orb._destroyed and type(orb.Collect) == "function" then
+                if now - (tonumber(orb._timestamp) or now) >= (tonumber(orb._pickupDelay) or 0) then
+                    pcall(orb.Collect, orb, nil, nil, true)
+                end
+            end
+        end
+        return true
+    end
+
+    farm:AddToggle({ Name = "Auto Collect Orbs (Instant)", Default = false, Callback = function(v)
+        orbsOn = v == true
+        orbsId = orbsId + 1
+        local mine = orbsId
+        if not orbsOn then return end
+        task.spawn(function()
+            local warned = false
+            while mine == orbsId and state.alive == true do
+                local ok, found = pcall(orbTick)
+                if not (ok and found) and not warned then
+                    warned = true
+                    warn("[VY HUB] Auto Collect Orbs: orb list not found on this executor.")
+                end
+                task.wait(ok and found and 0.15 or 2)
+            end
+        end)
+    end })
+end
 farm:AddToggle({ Name = "Auto Ultimate", Default = false, Callback = function(v) setFarmingFeature("autoUltimate", v) end })
-farm:AddToggle({ Name = "Infinite Pet Speed", Default = false, Callback = function(v) setFarmingFeature("infiniteSpeed", v) end })
+do
+    local original
+    farm:AddToggle({ Name = "Infinite Pet Speed", Default = false, Callback = function(v)
+        if not v and not original then return end
+        task.spawn(function()
+            local ok = pcall(function()
+                local PlayerPet = require(ReplicatedStorage.Library.Client.PlayerPet)
+                if v and not original then
+                    original = hookfunction(PlayerPet.CalculateSpeedMultiplier, function()
+                        return math.huge
+                    end)
+                elseif not v and original then
+                    hookfunction(PlayerPet.CalculateSpeedMultiplier, original)
+                    original = nil
+                end
+                for _, pet in pairs(PlayerPet.GetByPlayer()) do
+                    pet.speedMult = pet:CalculateSpeedMultiplier()
+                    pet.cpet:Broadcast("petSpeedMult", pet.speedMult)
+                end
+            end)
+            if not ok then warn("[VY HUB] Infinite Pet Speed failed on this executor.") end
+        end)
+    end })
+end
 local farmZones = section(UI.FarmTab, "Farming Position")
 farmZones:AddDropdown({ Name = "Stay At", Items = GUMBALL_STAY_MODES, Default = GUMBALL_STAY_MODES[1], Callback = function(v)
     local value = tostring(v)
@@ -2747,6 +3947,7 @@ farmZones:AddDropdown({ Name = "Stay At", Items = GUMBALL_STAY_MODES, Default = 
 end })
 farmZones:AddToggle({ Name = "Auto Buy Next Zone", Default = false, Callback = function(v) setFarmingFeature("autoBuyZone", v) end })
 
+if IS_TRADING_PLAZA then
 local boothSub = {
     Control = mkSubTab(UI.BoothTab, "Control & Hop"),
     Exact = mkSubTab(UI.BoothTab, "Exact Items"),
@@ -2957,6 +4158,8 @@ boothWebhook:AddTextbox({ Name = "Icon URL (optional)", Default = boothConfig.We
 end })
 boothWebhook:AddButton({ Name = "Send Test Webhook", Callback = sendTestBoothWebhook })
 
+end
+
 local webhook = section(UI.ControlTab, "Webhook Notifications")
 webhook:AddTextbox({ Name = "Webhook URL", Placeholder = "https://discord.com/api/webhooks/...", Finished = true, Callback = function(v)
     setFeature("VyGumballRush", "webhookUrl", tostring(v or ""), "Gumball Rush")
@@ -3026,6 +4229,14 @@ genv.VyHubPS99Combined = {
 pcall(function()
     if type(Library.OnUnload) == "function" then Library:OnUnload(genv.VyHubPS99Combined.Stop) end
     if type(Library.LoadAutoloadConfig) == "function" then Library:LoadAutoloadConfig(true) end
+end)
+
+task.delay(0.5, function()
+    pcall(function()
+        local first = UI.EventSubTab
+        if first then first:Turn(true) end
+        UI.EventTab:SetExpanded(true, false)
+    end)
 end)
 
 notify("VY HUB", "PS99 Combined Controller loaded. RightShift opens the menu.", 6)
