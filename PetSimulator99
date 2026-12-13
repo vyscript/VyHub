@@ -3179,7 +3179,6 @@ local function setupChristmasRngEvent()
                 local before = inventoryAmount(inp.id, inp.tier)
                 local possible = math.floor(before / inp.qty)
                 if possible > 0 then
-                    local instant = (rid % 3 == 1)
                     local want = instant and math.min(possible, MAX_CRAFTS_PER_PASS - crafted) or 1
                     local done = 0
                     for _ = 1, want do
@@ -3309,6 +3308,7 @@ local function setupChristmasRngEvent()
         return nil
     end
 
+    local zoneTarget, zoneTargetInfo = nil, nil
     local megaBack = nil
     local megaUp = false
     local function megaSpawn()
@@ -3342,6 +3342,7 @@ local function setupChristmasRngEvent()
         if left and left > 0 then available = false end
         if not available then
             megaUp = false
+            if activeChest == "mega" then activeChest = nil end
             if left and left > 0 then stats.Last = "Mega Chest in " .. math.ceil(left) .. "s" end
             if megaBack then
                 hrp.CFrame = megaBack
@@ -3349,9 +3350,14 @@ local function setupChristmasRngEvent()
             end
             return
         end
+        if activeChest == "zone" then
+            stats.Last = "Mega Chest is up - finishing the Luck Chest first"
+            return
+        end
         local cf = pivotOf(chest or megaSpawn())
         if not cf then return end
         if not megaUp then
+            activeChest = "mega"
             megaUp = true
             megaBack = hrp.CFrame
             stats.Mega = stats.Mega + 1
@@ -3425,8 +3431,16 @@ local function setupChristmasRngEvent()
         if not inEvent() or visiting or megaUp then return end
         local hrp = rootPart()
         if not hrp then return end
-        local chest, zone = findZoneChest()
+        if activeChest == "mega" then return end
+        local chest, zone
+        if zoneTarget and zoneTarget.Parent and pivotOf(zoneTarget) then
+            chest, zone = zoneTarget, zoneTargetInfo
+        else
+            chest, zone = findZoneChest()
+            zoneTarget, zoneTargetInfo = chest, zone
+        end
         if not chest then
+            if activeChest == "zone" then activeChest = nil end
             if zoneBack then
                 hrp.CFrame = zoneBack
                 zoneBack, zoneUp = nil, nil
@@ -3435,6 +3449,7 @@ local function setupChristmasRngEvent()
         end
         local cf = pivotOf(chest)
         if not cf then return end
+        activeChest = "zone"
         if not zoneBack then
             zoneBack = hrp.CFrame
             say("Zone " .. zone.n .. " Luck Chest is up - teleporting.")
