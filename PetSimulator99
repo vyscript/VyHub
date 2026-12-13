@@ -2609,7 +2609,12 @@ local function setupChristmasRngEvent()
 
         Potions = { RollFaster = true, MoreCoins = true, GoldRainbow = true, Shiny = true },
         AutoCraft = false,
-        CraftTier = "Highest Unlocked",
+        AutoStation = false,
+        StationInterval = 1,
+        UseDice1 = false,
+        UseDice2 = false,
+        DiceInterval = 1,
+        CraftRecipes = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=true,[8]=true,[9]=true,[10]=true,[11]=true,[12]=true },
         AutoConsume = false,
         ConsumeTier = "Highest",
         SkipWeather = true,
@@ -3096,63 +3101,117 @@ local function setupChristmasRngEvent()
         return nil
     end
 
-    local recipeBackoff = {}
-    local function craftPass()
-        if not inEvent() then return end
-        local D = DirectoryMod()
-        local machines = D and D.HalloweenCraftingMachines
-        if type(machines) ~= "table" then return end
-        local machine
-        for _, m in pairs(machines) do
-            if type(m) == "table" and m.MachineName == POTION_MACHINE then machine = m break end
-        end
-        if not (machine and type(machine.Recipes) == "table") then return end
-        local machineId = machine._id
+    -- ===== AUTO CRAFT (Christmas RNG potions, remote-based, no teleport) =====
+    -- Ingredient item ids: PROVISIONAL mapping (Z2..Z5), edit here if the in-game mapping differs.
+    local CRAFT_INGREDIENTS = {
+        Peppermint  = "ChristmasRng Ingredient Z2",
+        Gingerbread = "ChristmasRng Ingredient Z3",
+        Rarity      = "ChristmasRng Ingredient Z4",
+        Shiny       = "ChristmasRng Ingredient Z5",
+    }
+    -- Potion item ids (+ tier in `tn`, nil/missing counts as tier 1). UNVERIFIED output ids: edit if needed.
+    local CRAFT_POTIONS = {
+        Roll   = "ChristmasRng RollFaster Potion",
+        Coins  = "ChristmasRng MoreCoins Potion",
+        Rarity = "ChristmasRng GoldRainbow Potion",
+        Shiny  = "ChristmasRng Shiny Potion",
+    }
+    -- input = { id = <item id>, tier = <tn or nil for ingredients>, qty = <amount> }
+    local CRAFT_RECIPES = {
+        [1]  = { name = "Rng Roll Potion I",    input = { id = CRAFT_INGREDIENTS.Peppermint,  qty = 3 } },
+        [2]  = { name = "Rng Roll Potion II",   input = { id = CRAFT_POTIONS.Roll,  tier = 1, qty = 4 } },
+        [3]  = { name = "Rng Roll Potion III",  input = { id = CRAFT_POTIONS.Roll,  tier = 2, qty = 5 } },
+        [4]  = { name = "Rng Coins Potion I",   input = { id = CRAFT_INGREDIENTS.Gingerbread, qty = 3 } },
+        [5]  = { name = "Rng Coins Potion II",  input = { id = CRAFT_POTIONS.Coins, tier = 1, qty = 4 } },
+        [6]  = { name = "Rng Coins Potion III", input = { id = CRAFT_POTIONS.Coins, tier = 2, qty = 5 } },
+        [7]  = { name = "Rng Rarity Potion I",  input = { id = CRAFT_INGREDIENTS.Rarity,      qty = 3 } },
+        [8]  = { name = "Rng Rarity Potion II", input = { id = CRAFT_POTIONS.Rarity, tier = 1, qty = 4 } },
+        [9]  = { name = "Rng Rarity Potion III",input = { id = CRAFT_POTIONS.Rarity, tier = 2, qty = 5 } },
+        [10] = { name = "Rng Shiny Potion I",   input = { id = CRAFT_INGREDIENTS.Shiny,       qty = 3 } },
+        -- Verified in the game directory: Shiny II / III consume Shiny potions I / II.
+        [11] = { name = "Rng Shiny Potion II",  input = { id = CRAFT_POTIONS.Shiny, tier = 1, qty = 4 } },
+        [12] = { name = "Rng Shiny Potion III", input = { id = CRAFT_POTIONS.Shiny, tier = 2, qty = 5 } },
+    }
+    -- Craft order (no shared inputs: every tier consumes its own family's previous tier).
+    -- Higher tiers first so potions of the previous tier are upgraded before new ones are crafted.
+    local CRAFT_ORDER = { 3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10 }
+    local MAX_CRAFTS_PER_PASS = 300
 
-        local qok, queue = netInvoke("HalloweenCraftingMachine_GetQueue")
-        if not (qok and type(queue) == "table") then queue = {} end
-        local busy = {}
-        for _, entry in ipairs(queue) do
-            if type(entry) == "table" and entry.MachineId == machineId then
-                if (tonumber(entry.Remaining) or 0) <= 0 then
-                    local cok, csuccess = netInvoke("HalloweenCraftingMachine_Claim", entry.UID)
-                    if cok and csuccess then
-                        stats.Crafted = stats.Crafted + 1
-                        say("Potion claimed.")
+    local craftBackoff = {}
+    local function inventoryAmount(itemId, tier)
+        local S = SaveMod()
+        local data = S and S.Get and S.Get()
+        local inv = data and data.Inventory
+        if type(inv) ~= "table" then return 0 end
+        local total = 0
+        for _, category in pairs(inv) do
+            if type(category) == "table" then
+                for _, item in pairs(category) do
+                    if type(item) == "table" and item.id == itemId then
+                        local tn = tonumber(item.tn) or 1
+                        if tier == nil or tn == tier then
+                            total = total + (tonumber(item._am) or 1)
+                        end
                     end
-                else
-                    busy[entry.RecipeIndex] = true
                 end
             end
         end
+        return total
+    end
 
-        for _, kind in ipairs(KINDS) do
-            if cfg.Potions[kind] then
-                local wantTier = tonumber(tostring(cfg.CraftTier):match("%d"))
-                local bestIdx, bestTier
-                for idx, recipe in pairs(machine.Recipes) do
-                    local rk, rt = recipeKindTier(recipe)
-                    if rk == kind then
-                        local locked = false
-                        if recipe.RequiredUpgradeId ~= nil then
-                            local hok, has = false, false
-                            if machine.HasUpgrade then hok, has = pcall(machine.HasUpgrade, nil, recipe.RequiredUpgradeId) end
-                            locked = not (hok and has == true)
-                        end
-                        if not locked and (wantTier == nil or rt == wantTier) then
-                            if not bestTier or (rt or 0) > bestTier then bestIdx, bestTier = idx, rt or 0 end
-                        end
+    local function craftPass()
+        if not inEvent() then return end
+        local remote = netRemote("HalloweenCraftingMachine_StartCraft")
+        if not remote then return end
+        local crafted = 0
+        -- Timed recipes (60s / 120s) land in a queue: claim finished ones, skip recipes still running.
+        local busy = {}
+        local qok, queue = netInvoke("HalloweenCraftingMachine_GetQueue")
+        if qok and type(queue) == "table" then
+            for _, entry in ipairs(queue) do
+                if type(entry) == "table" and entry.MachineId ~= nil then
+                    if (tonumber(entry.Remaining) or 0) <= 0 then
+                        local cok, csuccess = netInvoke("HalloweenCraftingMachine_Claim", entry.UID)
+                        if cok and csuccess then say("Potion claimed.") end
+                    elseif entry.RecipeIndex then
+                        busy[entry.RecipeIndex] = true
                     end
                 end
-                if bestIdx and not busy[bestIdx] and (recipeBackoff[bestIdx] or 0) < os.clock() then
-                    local sok, success, msg = netInvoke("HalloweenCraftingMachine_StartCraft", machineId, bestIdx, nil)
-                    if sok and success then
-                        say("Crafting " .. KIND_LABEL[kind] .. " (tier " .. tostring(bestTier) .. ")")
-                    else
-                        recipeBackoff[bestIdx] = os.clock() + 25
-                        if sok and type(msg) == "string" then stats.Last = "Craft: " .. msg end
+            end
+        end
+        for _, rid in ipairs(CRAFT_ORDER) do
+            local recipe = CRAFT_RECIPES[rid]
+            if recipe and cfg.CraftRecipes[rid] and not busy[rid]
+                and (craftBackoff[rid] or 0) < os.clock() and crafted < MAX_CRAFTS_PER_PASS then
+                local inp = recipe.input
+                local before = inventoryAmount(inp.id, inp.tier)
+                local possible = math.floor(before / inp.qty)
+                if possible > 0 then
+                    local instant = (rid % 3 == 1) -- recipes 1,4,7,10 have no duration
+                    local want = instant and math.min(possible, MAX_CRAFTS_PER_PASS - crafted) or 1
+                    local done = 0
+                    for _ = 1, want do
+                        if not (alive() and cfg.AutoCraft) then break end
+                        local ok, result = pcall(function()
+                            return remote:InvokeServer(POTION_MACHINE, rid)
+                        end)
+                        if ok and result ~= false then
+                            done = done + 1
+                            if instant then task.wait() end
+                        else
+                            break
+                        end
                     end
-                    task.wait(0.4)
+                    task.wait(instant and 0.3 or 0.5)
+                    local after = inventoryAmount(inp.id, inp.tier)
+                    if done > 0 and after < before then
+                        crafted = crafted + done
+                        stats.Crafted = stats.Crafted + done
+                        say("Crafted " .. recipe.name .. " x" .. done)
+                    else
+                        craftBackoff[rid] = os.clock() + 20
+                        stats.Last = "Craft rejected: " .. recipe.name
+                    end
                 end
             end
         end
@@ -3440,7 +3499,18 @@ local function setupChristmasRngEvent()
     loop("Upgrades", function() return upgradeFast and 0.4 or 3 end,
         function() return cfg.AutoUpgrades end, upgradePass)
     loop("Sell", function() return cfg.SellInterval end, function() return cfg.AutoSell end, function() sellPass(false) end)
-    loop("Craft", 5, function() return cfg.AutoCraft end, craftPass)
+    loop("Craft", 1, function() return cfg.AutoCraft end, craftPass)
+    loop("StationClaim", function() return cfg.StationInterval end,
+        function() return cfg.AutoStation end, function()
+            if not inEvent() then return end
+            for zone = 2, 5 do invokeCustom("ChristmasRng_StationClaim", zone) end
+        end)
+    loop("LuckyDice", function() return cfg.DiceInterval end,
+        function() return cfg.UseDice1 or cfg.UseDice2 end, function()
+            if not inEvent() then return end
+            if cfg.UseDice1 then netInvoke("LuckyDice_Consume_V3", "Lucky Dice V3", 1) end
+            if cfg.UseDice2 then netInvoke("LuckyDice_Consume_V3", "Lucky Dice II V3", 1) end
+        end)
     loop("Consume", 4, function() return cfg.AutoConsume end, consumePass)
     loop("Elf", function() return elfFound and 120 or 20 end, function() return cfg.AutoElf end, elfPass)
     loop("Mega", 1.5, function() return cfg.AutoMega end, megaPass)
@@ -3478,71 +3548,66 @@ local function setupChristmasRngEvent()
 
     local evTimers = section(subMain, "Chest Timers")
     local timerLabels = {}
-    local TIMER_SOURCES = {
-        { name = "Mega Chest", index = 94 },
-        { name = "Zone 2 Peppermint Factory", index = 96 },
-        { name = "Zone 3 Gingerbread Castle", index = 95 },
-        { name = "Zone 4 Golden Bells", path = "ChestTimer", nth = 1 },
-        { name = "Zone 5 Snow Globe", path = "ChestTimer", nth = 2 },
+    -- Chest titles as shown on the in-game ChestTimer billboards.
+    local CHEST_ROWS = {
+        { name = "Mega Chest", title = "Mega Chest" },
+        { name = "Zone 2 Peppermint Factory", title = "Peppermint Factory Luck Chest" },
+        { name = "Zone 3 Gingerbread Castle", title = "Gingerbread Castle Luck Chest" },
+        { name = "Zone 4 Golden Bells", title = "Golden Bells Luck Chest" },
+        { name = "Zone 5 Snow Globe", title = "Snow Globe Luck Chest" },
     }
-    local timerCache = {}
-    local function resolveTimerGui(src)
-        local cached = timerCache[src.name]
-        if cached and cached.Parent then return cached end
+    local chestState = {}
+    local chestByTitle = {}
+    for _, row in ipairs(CHEST_ROWS) do
+        chestState[row.title] = { spawned = false, lastRemaining = nil, backIn = false, missing = 0 }
+        chestByTitle[row.title] = row
+        timerLabels[row.title] = label(evTimers, row.name .. ": ...")
+    end
+    local function remainingSeconds(text)
+        local m, s = tostring(text):match("(%d+):(%d%d)")
+        if m and s then return tonumber(m) * 60 + tonumber(s) end
+        return nil
+    end
+    local function lbl(gui, name)
+        local o = gui:FindFirstChild(name, true)
+        if o and o:IsA("TextLabel") then return o end
+        return nil
+    end
+    local function scanChestTimers()
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        if not pg then return nil end
-        local gui
-        if src.path then
-            local n = 0
-            for _, child in ipairs(pg:GetChildren()) do
-                if child.Name == src.path then
-                    n = n + 1
-                    if n == (src.nth or 1) then gui = child break end
+        if not pg then return end
+        local detected = {}
+        for _, gui in ipairs(pg:GetDescendants()) do
+            if gui:IsA("BillboardGui") and gui.Name == "ChestTimer" and gui.Enabled then
+                local title, timer = lbl(gui, "Title"), lbl(gui, "Timer")
+                if title and timer and chestByTitle[title.Text] then
+                    detected[title.Text] = timer.Text
                 end
             end
         end
-        if not gui and src.index then gui = pg:GetChildren()[src.index] end
-        if gui then timerCache[src.name] = gui end
-        return gui
-    end
-    local function readTimerText(gui)
-        local function pick(o)
-            if (o:IsA("TextLabel") or o:IsA("TextButton")) and type(o.Text) == "string" then
-                local t = o.Text:gsub("<[^>]+>", "")
-                if t:find("%d+:%d+") or t:find("%d+%s*[hms]%f[%A]") then return (t:gsub("^%s+", ""):gsub("%s+$", "")) end
+        for _, row in ipairs(CHEST_ROWS) do
+            local st, text = chestState[row.title], detected[row.title]
+            local shown
+            if text then
+                st.missing = 0
+                st.backIn = text:lower():match("^%s*back in") ~= nil
+                st.lastRemaining = remainingSeconds(text)
+                if st.backIn then st.spawned = false end
+                shown = text
+            else
+                st.missing = st.missing + 1
+                if st.backIn and st.lastRemaining and st.lastRemaining <= 5 and st.missing >= 2 then
+                    st.spawned = true
+                end
+                shown = st.spawned and "SPAWNED" or "NOT DETECTED"
             end
+            pcall(function() timerLabels[row.title]:SetText(row.name .. ": " .. shown) end)
         end
-        local r = pick(gui)
-        if r then return r end
-        for _, o in ipairs(gui:GetDescendants()) do
-            r = pick(o)
-            if r then return r end
-        end
-        return nil
-    end
-    local function timerText(src)
-        local gui = resolveTimerGui(src)
-        local text
-        if gui then
-            local ok, r = pcall(readTimerText, gui)
-            if ok then text = r end
-        end
-        if not text and src.name == "Mega Chest" then
-            local left = megaWait()
-            if left then text = left > 0 and string.format("Back in %d:%02d", math.floor(left / 60), math.floor(left % 60)) or "UP" end
-        end
-        return text or (gui and "-" or "not found"), gui
-    end
-    for _, src in ipairs(TIMER_SOURCES) do
-        timerLabels[src.name] = label(evTimers, src.name .. ": ...")
     end
     task.spawn(function()
         while alive() do
-            for _, src in ipairs(TIMER_SOURCES) do
-                local text = timerText(src)
-                pcall(function() timerLabels[src.name]:SetText(src.name .. ": " .. tostring(text)) end)
-            end
-            task.wait(1)
+            pcall(scanChestTimers)
+            task.wait(0.5)
         end
     end)
 
@@ -3589,6 +3654,17 @@ local function setupChristmasRngEvent()
         end
     end })
 
+    local evStation = section(subUp, "Stations")
+    toggle(evStation, "Auto Claim Stations (Zones 2-5, No Teleport)", cfg.AutoStation, function(v) cfg.AutoStation = v end)
+    evStation:AddSlider({ Name = "Claim Delay", Min = 0.2, Max = 30, Default = cfg.StationInterval, Decimals = 0.1, Suffix = "s",
+        Callback = function(v) cfg.StationInterval = tonumber(v) or 1 end })
+
+    local evLuckyDice = section(subUp, "Lucky Dice")
+    toggle(evLuckyDice, "Auto Use Lucky Dice", cfg.UseDice1, function(v) cfg.UseDice1 = v end)
+    toggle(evLuckyDice, "Auto Use Lucky Dice II", cfg.UseDice2, function(v) cfg.UseDice2 = v end)
+    evLuckyDice:AddSlider({ Name = "Dice Use Delay", Min = 0.2, Max = 30, Default = cfg.DiceInterval, Decimals = 0.1, Suffix = "s",
+        Callback = function(v) cfg.DiceInterval = tonumber(v) or 1 end })
+
     local evSell = section(subPets, "Auto Sell Pets (Pet Merchant)")
     toggle(evSell, "Auto Sell Pets", cfg.AutoSell, function(v) cfg.AutoSell = v end)
     evSell:AddSlider({ Name = "Keep Per Pet", Min = 0, Max = 50, Default = cfg.SellKeep, Decimals = 1,
@@ -3615,8 +3691,15 @@ local function setupChristmasRngEvent()
         for _, kind in ipairs(KINDS) do cfg.Potions[kind] = picked[KIND_LABEL[kind]] == true end
     end)
     toggle(evPot, "Auto Potion Crafting", cfg.AutoCraft, function(v) cfg.AutoCraft = v end)
-    evPot:AddDropdown({ Name = "Craft Tier", Items = { "Highest Unlocked", "Tier 1", "Tier 2", "Tier 3" },
-        Default = cfg.CraftTier, Callback = function(v) cfg.CraftTier = tostring(v) end })
+    local recipeNames, recipeDefaults = {}, {}
+    for rid = 1, 12 do
+        local nm = CRAFT_RECIPES[rid].name
+        table.insert(recipeNames, nm)
+        if cfg.CraftRecipes[rid] then table.insert(recipeDefaults, nm) end
+    end
+    multi(evPot, "Recipes To Craft", recipeNames, recipeDefaults, function(picked)
+        for rid = 1, 12 do cfg.CraftRecipes[rid] = picked[CRAFT_RECIPES[rid].name] == true end
+    end)
     toggle(evPot, "Auto Consumables (Drink Wanted Potions)", cfg.AutoConsume, function(v) cfg.AutoConsume = v end)
     evPot:AddDropdown({ Name = "Drink Tier", Items = { "Highest", "Lowest" },
         Default = cfg.ConsumeTier, Callback = function(v) cfg.ConsumeTier = tostring(v) end })
