@@ -2610,9 +2610,11 @@ local function setupChristmasRngEvent()
         Potions = { RollFaster = true, MoreCoins = true, GoldRainbow = true, Shiny = true },
         AutoCraft = false,
         AutoStation = false,
+        AutoWeather = false,
         StationInterval = 1,
         UseDice1 = false,
         UseDice2 = false,
+        UseDice3 = false,
         DiceInterval = 1,
         CraftRecipes = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=true,[8]=true,[9]=true,[10]=true,[11]=true,[12]=true },
         AutoConsume = false,
@@ -3526,11 +3528,66 @@ local function setupChristmasRngEvent()
             for zone = 2, 5 do invokeCustom("ChristmasRng_StationClaim", zone) end
         end)
     loop("LuckyDice", function() return cfg.DiceInterval end,
-        function() return cfg.UseDice1 or cfg.UseDice2 end, function()
+        function() return cfg.UseDice1 or cfg.UseDice2 or cfg.UseDice3 end, function()
             if not inEvent() then return end
             if cfg.UseDice1 then netInvoke("LuckyDice_Consume_V3", "Lucky Dice V3", 1) end
             if cfg.UseDice2 then netInvoke("LuckyDice_Consume_V3", "Lucky Dice II V3", 1) end
+            if cfg.UseDice3 then netInvoke("LuckyDice_ConsumeMega_V3", "Mega Lucky Dice V3", 1) end
         end)
+    local WEATHER_ZONES = {
+        [2] = { Name = "Peppermint Factory", Weather = "2x Roll Speed", Attr = "ChristmasRngWeatherZ2", Pos = Vector3.new(-288.12750244140625, 120.55014038085938, 34477.52734375) },
+        [3] = { Name = "Gingerbread Castle", Weather = "3x RNG Coins", Attr = "ChristmasRngWeatherZ3", Pos = Vector3.new(75.5248794555664, 120.51280212402344, 34963.5) },
+        [4] = { Name = "Golden Bells", Weather = "3x Golden & Rainbow Chance", Attr = "ChristmasRngWeatherZ4", Pos = Vector3.new(-293.9590759277344, 115.26548767089844, 35334.484375) },
+        [5] = { Name = "Snow Globe", Weather = "3x Shiny Chance", Attr = "ChristmasRngWeatherZ5", Pos = Vector3.new(-745.5955810546875, 129.66342163085938, 34887.625) },
+    }
+    local weatherPending, weatherLastTry = nil, nil
+    local weatherActive, weatherNext, weatherNextIn = nil, nil, nil
+
+    local function readWeatherStamp(zone)
+        local raw = workspace:GetAttribute(WEATHER_ZONES[zone].Attr)
+        if typeof(raw) ~= "string" then return nil end
+        local z, t = string.match(raw, "^ChristmasRng%s+Z(%d+):(%d+)$")
+        if tonumber(z) ~= zone then return nil end
+        return tonumber(t)
+    end
+
+    local function weatherPass()
+        if not inEvent() then return end
+        local now = workspace:GetServerTimeNow()
+        local active, activeT, nextZ, nextT = nil, -math.huge, nil, math.huge
+        for zone = 2, 5 do
+            local t = readWeatherStamp(zone)
+            if t then
+                if t <= now then
+                    if t > activeT then activeT, active = t, zone end
+                elseif t < nextT then
+                    nextT, nextZ = t, zone
+                end
+            end
+        end
+        weatherActive, weatherNext = active, nextZ
+        weatherNextIn = nextZ and (nextT - now) or nil
+        if not active then return end
+        if activeChest then return end
+        if weatherPending ~= active then weatherPending, weatherLastTry = active, nil end
+        if LocalPlayer:GetAttribute("ChristmasRngZone") == active then
+            weatherPending, weatherLastTry = nil, nil
+            return
+        end
+        local root = rootPart()
+        if not root then return end
+        local info = WEATHER_ZONES[active]
+        if (root.Position - info.Pos).Magnitude <= 35 then
+            weatherPending, weatherLastTry = nil, nil
+            return
+        end
+        if weatherLastTry and os.clock() - weatherLastTry < 20 then return end
+        weatherLastTry = os.clock()
+        root.CFrame = CFrame.new(info.Pos)
+        stats.Last = "Weather: " .. info.Name .. " (" .. info.Weather .. ")"
+    end
+    loop("Weather", 1, function() return cfg.AutoWeather end, weatherPass)
+
     loop("Consume", 4, function() return cfg.AutoConsume end, consumePass)
     loop("Elf", function() return elfFound and 120 or 20 end, function() return cfg.AutoElf end, elfPass)
     loop("Mega", 1.5, function() return cfg.AutoMega end, megaPass)
@@ -3678,9 +3735,29 @@ local function setupChristmasRngEvent()
     evStation:AddSlider({ Name = "Claim Delay", Min = 0.2, Max = 30, Default = cfg.StationInterval, Decimals = 0.1, Suffix = "s",
         Callback = function(v) cfg.StationInterval = tonumber(v) or 1 end })
 
+    local evWeather = section(subUp, "Weather")
+    toggle(evWeather, "Auto Weather Rotation (Zones 2-5)", cfg.AutoWeather, function(v)
+        cfg.AutoWeather = v
+        weatherPending, weatherLastTry = nil, nil
+    end)
+    local evWeatherLbl = label(evWeather, "Weather: -")
+    task.spawn(function()
+        while alive() do
+            local a, n = weatherActive and WEATHER_ZONES[weatherActive], weatherNext and WEATHER_ZONES[weatherNext]
+            local txt = "Active: " .. (a and (a.Name .. " - " .. a.Weather) or "Unknown")
+            if n and weatherNextIn then
+                local sec = math.max(0, math.floor(weatherNextIn))
+                txt = txt .. " | Next: " .. n.Name .. " " .. string.format("%02d:%02d", sec // 60, sec % 60)
+            end
+            pcall(function() evWeatherLbl:SetText(txt) end)
+            task.wait(1)
+        end
+    end)
+
     local evLuckyDice = section(subUp, "Lucky Dice")
     toggle(evLuckyDice, "Auto Use Lucky Dice", cfg.UseDice1, function(v) cfg.UseDice1 = v end)
     toggle(evLuckyDice, "Auto Use Lucky Dice II", cfg.UseDice2, function(v) cfg.UseDice2 = v end)
+    toggle(evLuckyDice, "Auto Use Mega Lucky Dice", cfg.UseDice3, function(v) cfg.UseDice3 = v end)
     evLuckyDice:AddSlider({ Name = "Dice Use Delay", Min = 0.2, Max = 30, Default = cfg.DiceInterval, Decimals = 0.1, Suffix = "s",
         Callback = function(v) cfg.DiceInterval = tonumber(v) or 1 end })
 
