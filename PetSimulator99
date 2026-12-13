@@ -3101,22 +3101,18 @@ local function setupChristmasRngEvent()
         return nil
     end
 
-    -- ===== AUTO CRAFT (Christmas RNG potions, remote-based, no teleport) =====
-    -- Ingredient item ids: PROVISIONAL mapping (Z2..Z5), edit here if the in-game mapping differs.
     local CRAFT_INGREDIENTS = {
         Peppermint  = "ChristmasRng Ingredient Z2",
         Gingerbread = "ChristmasRng Ingredient Z3",
         Rarity      = "ChristmasRng Ingredient Z4",
         Shiny       = "ChristmasRng Ingredient Z5",
     }
-    -- Potion item ids (+ tier in `tn`, nil/missing counts as tier 1). UNVERIFIED output ids: edit if needed.
     local CRAFT_POTIONS = {
         Roll   = "ChristmasRng RollFaster Potion",
         Coins  = "ChristmasRng MoreCoins Potion",
         Rarity = "ChristmasRng GoldRainbow Potion",
         Shiny  = "ChristmasRng Shiny Potion",
     }
-    -- input = { id = <item id>, tier = <tn or nil for ingredients>, qty = <amount> }
     local CRAFT_RECIPES = {
         [1]  = { name = "Rng Roll Potion I",    input = { id = CRAFT_INGREDIENTS.Peppermint,  qty = 3 } },
         [2]  = { name = "Rng Roll Potion II",   input = { id = CRAFT_POTIONS.Roll,  tier = 1, qty = 4 } },
@@ -3128,12 +3124,9 @@ local function setupChristmasRngEvent()
         [8]  = { name = "Rng Rarity Potion II", input = { id = CRAFT_POTIONS.Rarity, tier = 1, qty = 4 } },
         [9]  = { name = "Rng Rarity Potion III",input = { id = CRAFT_POTIONS.Rarity, tier = 2, qty = 5 } },
         [10] = { name = "Rng Shiny Potion I",   input = { id = CRAFT_INGREDIENTS.Shiny,       qty = 3 } },
-        -- Verified in the game directory: Shiny II / III consume Shiny potions I / II.
         [11] = { name = "Rng Shiny Potion II",  input = { id = CRAFT_POTIONS.Shiny, tier = 1, qty = 4 } },
         [12] = { name = "Rng Shiny Potion III", input = { id = CRAFT_POTIONS.Shiny, tier = 2, qty = 5 } },
     }
-    -- Craft order (no shared inputs: every tier consumes its own family's previous tier).
-    -- Higher tiers first so potions of the previous tier are upgraded before new ones are crafted.
     local CRAFT_ORDER = { 3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10 }
     local MAX_CRAFTS_PER_PASS = 300
 
@@ -3164,7 +3157,6 @@ local function setupChristmasRngEvent()
         local remote = netRemote("HalloweenCraftingMachine_StartCraft")
         if not remote then return end
         local crafted = 0
-        -- Timed recipes (60s / 120s) land in a queue: claim finished ones, skip recipes still running.
         local busy = {}
         local qok, queue = netInvoke("HalloweenCraftingMachine_GetQueue")
         if qok and type(queue) == "table" then
@@ -3187,7 +3179,7 @@ local function setupChristmasRngEvent()
                 local before = inventoryAmount(inp.id, inp.tier)
                 local possible = math.floor(before / inp.qty)
                 if possible > 0 then
-                    local instant = (rid % 3 == 1) -- recipes 1,4,7,10 have no duration
+                    local instant = (rid % 3 == 1)
                     local want = instant and math.min(possible, MAX_CRAFTS_PER_PASS - crafted) or 1
                     local done = 0
                     for _ = 1, want do
@@ -3548,7 +3540,6 @@ local function setupChristmasRngEvent()
 
     local evTimers = section(subMain, "Chest Timers")
     local timerLabels = {}
-    -- Chest titles as shown on the in-game ChestTimer billboards.
     local CHEST_ROWS = {
         { name = "Mega Chest", title = "Mega Chest" },
         { name = "Zone 2 Peppermint Factory", title = "Peppermint Factory Luck Chest" },
