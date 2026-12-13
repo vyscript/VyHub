@@ -3540,53 +3540,261 @@ local function setupChristmasRngEvent()
         [4] = { Name = "Golden Bells", Weather = "3x Golden & Rainbow Chance", Attr = "ChristmasRngWeatherZ4", Pos = Vector3.new(-293.9590759277344, 115.26548767089844, 35334.484375) },
         [5] = { Name = "Snow Globe", Weather = "3x Shiny Chance", Attr = "ChristmasRngWeatherZ5", Pos = Vector3.new(-745.5955810546875, 129.66342163085938, 34887.625) },
     }
-    local weatherPending, weatherLastTry = nil, nil
-    local weatherActive, weatherNext, weatherNextIn = nil, nil, nil
+    local weather = {
+        Cfg = {
+            ScanInterval = 0.25,
+            PreTeleportSeconds = 8,
+            RetryInterval = 1.5,
+            ArrivalRadius = 35,
+            LeaveRadius = 250,
+            WeatherDuration = 600,
+            FollowActiveWeather = true,
+            StreamBeforeTeleport = true,
+            StatusLog = true,
+            HeartbeatLogInterval = 30,
+        },
+        Active = nil,
+        Next = nil,
+        NextIn = nil,
+        Target = nil,
+        Raw = {},
+        RawSeen = false,
+        LastCurrentKey = nil,
+        LastNextKey = nil,
+        LastLogKey = nil,
+        LastHeartbeat = 0,
+    }
 
-    local function readWeatherStamp(zone)
-        local raw = workspace:GetAttribute(WEATHER_ZONES[zone].Attr)
-        if typeof(raw) ~= "string" then return nil end
-        local z, t = string.match(raw, "^ChristmasRng%s+Z(%d+):(%d+)$")
-        if tonumber(z) ~= zone then return nil end
-        return tonumber(t)
+    function weather.Log(...)
+        print("[AUTO WEATHER]", ...)
     end
 
-    local function weatherPass()
-        if not inEvent() then return end
+    function weather.Warn(...)
+        warn("[AUTO WEATHER]", ...)
+    end
+
+    function weather.Clock(t)
+        local ok, text = pcall(os.date, "%H:%M:%S", math.floor(t))
+        if ok and text then return text end
+        return tostring(math.floor(t))
+    end
+
+    function weather.Key(e)
+        return e and (e.Zone .. ":" .. e.Timestamp) or nil
+    end
+
+    function weather.Describe(e)
+        if not e then return "none" end
+        return string.format("Zone %d (%s) @ %d [%s]", e.Zone, WEATHER_ZONES[e.Zone].Name, e.Timestamp, weather.Clock(e.Timestamp))
+    end
+
+    function weather.ReadStamp(zone)
+        local raw = workspace:GetAttribute(WEATHER_ZONES[zone].Attr)
+        if typeof(raw) ~= "string" then return nil, raw end
+        local z, t = string.match(raw, "^%s*ChristmasRng%s+Z(%d+):(%d+)%s*$")
+        t = tonumber(t)
+        if tonumber(z) ~= zone or not t then return nil, raw end
+        if t > 1e11 then t = math.floor(t / 1000) end
+        return t, raw
+    end
+
+    function weather.Read()
         local now = workspace:GetServerTimeNow()
-        local active, activeT, nextZ, nextT = nil, -math.huge, nil, math.huge
+        local s = { Now = now, Raw = {}, Parsed = {} }
         for zone = 2, 5 do
-            local t = readWeatherStamp(zone)
+            local t, raw = weather.ReadStamp(zone)
+            s.Raw[zone], s.Parsed[zone] = raw, t
             if t then
+                local e = { Zone = zone, Timestamp = t }
                 if t <= now then
-                    if t > activeT then activeT, active = t, zone end
-                elseif t < nextT then
-                    nextT, nextZ = t, zone
+                    if not s.Current or t > s.Current.Timestamp then s.Current = e end
+                elseif not s.Next or t < s.Next.Timestamp then
+                    s.Next = e
                 end
             end
         end
-        weatherActive, weatherNext = active, nextZ
-        weatherNextIn = nextZ and (nextT - now) or nil
-        if not active then return end
-        if activeChest then return end
-        if weatherPending ~= active then weatherPending, weatherLastTry = active, nil end
-        if LocalPlayer:GetAttribute("ChristmasRngZone") == active then
-            weatherPending, weatherLastTry = nil, nil
-            return
-        end
-        local root = rootPart()
-        if not root then return end
-        local info = WEATHER_ZONES[active]
-        if (root.Position - info.Pos).Magnitude <= 35 then
-            weatherPending, weatherLastTry = nil, nil
-            return
-        end
-        if weatherLastTry and os.clock() - weatherLastTry < 20 then return end
-        weatherLastTry = os.clock()
-        root.CFrame = CFrame.new(info.Pos)
-        stats.Last = "Weather: " .. info.Name .. " (" .. info.Weather .. ")"
+        return s
     end
-    loop("Weather", 1, function() return cfg.AutoWeather end, weatherPass)
+
+    function weather.Select(s)
+        local c = weather.Cfg
+        if s.Next and (s.Next.Timestamp - s.Now) <= c.PreTeleportSeconds then
+            return s.Next, "pre-teleport"
+        end
+        if c.FollowActiveWeather and s.Current and (s.Now - s.Current.Timestamp) < c.WeatherDuration then
+            return s.Current, "active-weather"
+        end
+        if s.Next then return nil, "waiting-for-lead-window" end
+        return nil, "waiting-for-schedule"
+    end
+
+    function weather.ReportedZone()
+        local v = LocalPlayer:GetAttribute("ChristmasRngZone")
+        if typeof(v) == "number" then return v end
+        if typeof(v) == "string" then return tonumber(v) end
+        return nil
+    end
+
+    function weather.Process(s)
+        local tg, c = weather.Target, weather.Cfg
+        if not tg then return nil end
+        local info = WEATHER_ZONES[tg.Zone]
+        local root = rootPart()
+        local reported = weather.ReportedZone()
+        local untilStart = tg.Timestamp - s.Now
+        local startText = untilStart > 0 and string.format("starts in %ds", math.floor(untilStart)) or "already running"
+
+        if not root then
+            tg.Distance = nil
+            if not tg.WarnedNoRoot then
+                tg.WarnedNoRoot = true
+                weather.Warn("Character / HumanoidRootPart unavailable - will retry when it returns.")
+            end
+            return "waiting-for-character"
+        end
+        tg.WarnedNoRoot = false
+
+        if tg.Root ~= root then
+            if tg.Root then weather.Log("Character changed - re-verifying target.") end
+            tg.Root, tg.Arrived, tg.LastAttempt = root, false, nil
+        end
+
+        local dist = (root.Position - info.Pos).Magnitude
+        tg.Distance = dist
+        local attrOk = reported == tg.Zone
+
+        if tg.Arrived then
+            if dist <= c.LeaveRadius or attrOk then return "arrived" end
+            weather.Warn(string.format("Left target zone %d (distance %.1f, ChristmasRngZone=%s) - re-teleporting.", tg.Zone, dist, tostring(reported)))
+            tg.Arrived, tg.LastAttempt = false, nil
+        end
+
+        if dist <= c.ArrivalRadius then
+            tg.Arrived = true
+            weather.Log(string.format("Action: arrived | Zone %d - %s | distance %.1f | ChristmasRngZone=%s | %s | attempts %d",
+                tg.Zone, info.Name, dist, tostring(reported), startText, tg.Attempts))
+            if reported ~= nil and not attrOk and not tg.WarnedMismatch then
+                tg.WarnedMismatch = true
+                weather.Warn(string.format("Disagreement: distance says Zone %d but ChristmasRngZone=%s.", tg.Zone, tostring(reported)))
+            end
+            return "arrived"
+        end
+
+        if activeChest then return "paused-for-chest" end
+
+        if tg.LastAttempt and (os.clock() - tg.LastAttempt) < c.RetryInterval then
+            return "waiting-for-retry"
+        end
+        tg.LastAttempt = os.clock()
+        tg.Attempts = tg.Attempts + 1
+        local action = tg.Attempts == 1 and "teleporting" or "retrying"
+        weather.Log(string.format("Action: %s | Zone %d - %s | attempt %d | distance %.1f | ChristmasRngZone=%s | %s",
+            action, tg.Zone, info.Name, tg.Attempts, dist, tostring(reported), startText))
+
+        if c.StreamBeforeTeleport then
+            pcall(function() LocalPlayer:RequestStreamAroundAsync(info.Pos) end)
+        end
+        root = rootPart()
+        if not root then return "waiting-for-character" end
+        root.CFrame = CFrame.new(info.Pos)
+        pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
+        stats.Last = "Weather: " .. info.Name .. " (" .. info.Weather .. ")"
+        return action
+    end
+
+    function weather.Status(s, action)
+        local tg = weather.Target
+        weather.Log("==================== STATUS ====================")
+        weather.Log("ServerNow:", string.format("%.2f [%s]", s.Now, weather.Clock(s.Now)))
+        for zone = 2, 5 do
+            weather.Log(string.format("Z%d raw=%s parsed=%s", zone, tostring(s.Raw[zone]), tostring(s.Parsed[zone])))
+        end
+        local cur = weather.Describe(s.Current)
+        if s.Current then
+            cur = cur .. string.format(" | started %ds ago", math.floor(s.Now - s.Current.Timestamp))
+        end
+        weather.Log("CurrentWeather:", cur)
+        weather.Log("NextWeather:", s.Next and weather.Describe(s.Next) or "unknown (no future timestamp published yet)")
+        weather.Log("Target:", tg and (weather.Describe(tg) .. " | reason: " .. tostring(tg.Reason)) or "none")
+        weather.Log("SecondsUntilStart:", tg and string.format("%.1f", tg.Timestamp - s.Now)
+            or (s.Next and string.format("%.1f (next weather)", s.Next.Timestamp - s.Now) or "unknown"))
+        weather.Log("PlayerZoneAttribute:", tostring(LocalPlayer:GetAttribute("ChristmasRngZone")))
+        weather.Log("DistanceToTarget:", (tg and tg.Distance) and string.format("%.1f", tg.Distance) or "unknown")
+        weather.Log("Action:", tostring(action))
+        weather.Log("================================================")
+    end
+
+    function weather.Reset()
+        weather.Target = nil
+        weather.LastCurrentKey, weather.LastNextKey, weather.LastLogKey = nil, nil, nil
+        weather.RawSeen = false
+    end
+
+    function weather.Pass()
+        if not inEvent() then return end
+        local s = weather.Read()
+
+        weather.Active = s.Current and s.Current.Zone or nil
+        weather.Next = s.Next and s.Next.Zone or nil
+        weather.NextIn = s.Next and (s.Next.Timestamp - s.Now) or nil
+
+        for zone = 2, 5 do
+            if s.Raw[zone] ~= weather.Raw[zone] then
+                if weather.RawSeen then
+                    weather.Log(string.format("Attribute changed: %s = %s", WEATHER_ZONES[zone].Attr, tostring(s.Raw[zone])))
+                end
+                weather.Raw[zone] = s.Raw[zone]
+            end
+        end
+        weather.RawSeen = true
+
+        local currentKey, nextKey = weather.Key(s.Current), weather.Key(s.Next)
+        if currentKey ~= weather.LastCurrentKey then
+            if s.Current and currentKey == weather.LastNextKey then
+                weather.Log("Scheduled start passed:", weather.Describe(s.Current))
+            elseif s.Current then
+                weather.Log("CurrentWeather is now:", weather.Describe(s.Current))
+            end
+            weather.LastCurrentKey = currentKey
+        end
+        if nextKey ~= weather.LastNextKey then
+            if s.Next then
+                weather.Log(string.format("New future timestamp discovered: %s (in %ds)", weather.Describe(s.Next), math.floor(s.Next.Timestamp - s.Now)))
+            else
+                weather.Log("No future timestamp published yet - continuing to scan.")
+            end
+            weather.LastNextKey = nextKey
+        end
+
+        local entry, reason = weather.Select(s)
+        local newKey = weather.Key(entry)
+        local tg = weather.Target
+        if newKey ~= (tg and tg.Key or nil) then
+            weather.Log(string.format("Action: target-changed | %s -> %s | reason: %s",
+                tg and weather.Describe(tg) or "none", entry and weather.Describe(entry) or "none", reason))
+            if entry then
+                weather.Target = { Key = newKey, Zone = entry.Zone, Timestamp = entry.Timestamp, Reason = reason, Attempts = 0, Arrived = false }
+            else
+                weather.Target = nil
+            end
+        elseif tg then
+            tg.Reason = reason
+        end
+
+        local action = weather.Process(s) or reason
+
+        if weather.Cfg.StatusLog then
+            local logKey = table.concat({ tostring(currentKey), tostring(nextKey), tostring(newKey), tostring(action) }, "|")
+            local hb = weather.Cfg.HeartbeatLogInterval
+            local due = hb > 0 and (os.clock() - weather.LastHeartbeat) >= hb
+            if logKey ~= weather.LastLogKey or due then
+                weather.LastLogKey = logKey
+                weather.LastHeartbeat = os.clock()
+                weather.Status(s, action)
+            end
+        end
+    end
+    loop("Weather", function() return weather.Cfg.ScanInterval end, function() return cfg.AutoWeather end, weather.Pass)
 
     loop("Consume", 4, function() return cfg.AutoConsume end, consumePass)
     loop("Elf", function() return elfFound and 120 or 20 end, function() return cfg.AutoElf end, elfPass)
@@ -3738,15 +3946,20 @@ local function setupChristmasRngEvent()
     local evWeather = section(subUp, "Weather")
     toggle(evWeather, "Auto Weather Rotation (Zones 2-5)", cfg.AutoWeather, function(v)
         cfg.AutoWeather = v
-        weatherPending, weatherLastTry = nil, nil
+        weather.Reset()
+        if v then
+            weather.Log("Started | Clock source: workspace:GetServerTimeNow() | Monitoring zones: 2, 3, 4, 5")
+        else
+            weather.Log("Stopped")
+        end
     end)
     local evWeatherLbl = label(evWeather, "Weather: -")
     task.spawn(function()
         while alive() do
-            local a, n = weatherActive and WEATHER_ZONES[weatherActive], weatherNext and WEATHER_ZONES[weatherNext]
+            local a, n = weather.Active and WEATHER_ZONES[weather.Active], weather.Next and WEATHER_ZONES[weather.Next]
             local txt = "Active: " .. (a and (a.Name .. " - " .. a.Weather) or "Unknown")
-            if n and weatherNextIn then
-                local sec = math.max(0, math.floor(weatherNextIn))
+            if n and weather.NextIn then
+                local sec = math.max(0, math.floor(weather.NextIn))
                 txt = txt .. " | Next: " .. n.Name .. " " .. string.format("%02d:%02d", sec // 60, sec % 60)
             end
             pcall(function() evWeatherLbl:SetText(txt) end)
