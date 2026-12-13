@@ -3152,7 +3152,9 @@ local function setupChristmasRngEvent()
         return total
     end
 
-    local function craftPass()
+    local craftRunning = false
+    local craftFast = false
+    local function craftPassInner()
         if not inEvent() then return end
         local remote = netRemote("HalloweenCraftingMachine_StartCraft")
         if not remote then return end
@@ -3174,12 +3176,13 @@ local function setupChristmasRngEvent()
         for _, rid in ipairs(CRAFT_ORDER) do
             local recipe = CRAFT_RECIPES[rid]
             if recipe and cfg.CraftRecipes[rid] and not busy[rid]
-                and (craftBackoff[rid] or 0) < os.clock() and crafted < MAX_CRAFTS_PER_PASS then
+                and (craftBackoff[rid] or 0) < os.clock() then
                 local inp = recipe.input
                 local before = inventoryAmount(inp.id, inp.tier)
                 local possible = math.floor(before / inp.qty)
                 if possible > 0 then
-                    local want = instant and math.min(possible, MAX_CRAFTS_PER_PASS - crafted) or 1
+                    local instant = (rid % 3 == 1)
+                    local want = instant and math.min(possible, MAX_CRAFTS_PER_PASS) or 1
                     local done = 0
                     for _ = 1, want do
                         if not (alive() and cfg.AutoCraft) then break end
@@ -3193,7 +3196,7 @@ local function setupChristmasRngEvent()
                             break
                         end
                     end
-                    task.wait(instant and 0.3 or 0.5)
+                    task.wait(instant and 0.15 or 0.25)
                     local after = inventoryAmount(inp.id, inp.tier)
                     if done > 0 and after < before then
                         crafted = crafted + done
@@ -3206,6 +3209,15 @@ local function setupChristmasRngEvent()
                 end
             end
         end
+        return crafted
+    end
+
+    local function craftPass()
+        if craftRunning then return end
+        craftRunning = true
+        local ok, n = pcall(craftPassInner)
+        craftFast = ok and (tonumber(n) or 0) > 0
+        craftRunning = false
     end
 
     local function consumePass()
@@ -3308,6 +3320,7 @@ local function setupChristmasRngEvent()
         return nil
     end
 
+    local activeChest = nil
     local zoneTarget, zoneTargetInfo = nil, nil
     local megaBack = nil
     local megaUp = false
@@ -3506,7 +3519,7 @@ local function setupChristmasRngEvent()
     loop("Upgrades", function() return upgradeFast and 0.4 or 3 end,
         function() return cfg.AutoUpgrades end, upgradePass)
     loop("Sell", function() return cfg.SellInterval end, function() return cfg.AutoSell end, function() sellPass(false) end)
-    loop("Craft", 1, function() return cfg.AutoCraft end, craftPass)
+    loop("Craft", function() return craftFast and 0.05 or 1 end, function() return cfg.AutoCraft end, craftPass)
     loop("StationClaim", function() return cfg.StationInterval end,
         function() return cfg.AutoStation end, function()
             if not inEvent() then return end
@@ -3696,7 +3709,10 @@ local function setupChristmasRngEvent()
     multi(evPot, "Potions To Use", kindNames, kindDefaults, function(picked)
         for _, kind in ipairs(KINDS) do cfg.Potions[kind] = picked[KIND_LABEL[kind]] == true end
     end)
-    toggle(evPot, "Auto Potion Crafting", cfg.AutoCraft, function(v) cfg.AutoCraft = v end)
+    toggle(evPot, "Auto Potion Crafting", cfg.AutoCraft, function(v)
+        cfg.AutoCraft = v
+        if v then task.spawn(craftPass) end
+    end)
     local recipeNames, recipeDefaults = {}, {}
     for rid = 1, 12 do
         local nm = CRAFT_RECIPES[rid].name
