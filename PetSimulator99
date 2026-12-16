@@ -2616,6 +2616,10 @@ local function setupChristmasRngEvent()
         UseDice2 = false,
         UseDice3 = false,
         DiceInterval = 1,
+        AutoCraftDice = false,
+        MegaDice2Keep = 1,
+        CraftCoinReserve = 0,
+        AutoUseMegaDice2 = false,
         CraftRecipes = { [1]=true,[2]=true,[3]=true,[4]=true,[5]=true,[6]=true,[7]=true,[8]=true,[9]=true,[10]=true,[11]=true,[12]=true },
         AutoConsume = false,
         ConsumeTier = "Highest",
@@ -2629,6 +2633,7 @@ local function setupChristmasRngEvent()
     local stats = {
         Rolls = 0, Coins = 0, Upgrades = 0, Sold = 0,
         Crafted = 0, Drunk = 0, Elf = false, Mega = 0,
+        DiceCrafted = 0, MegaDice2Used = 0,
         Last = "Ready",
     }
 
@@ -3489,6 +3494,340 @@ local function setupChristmasRngEvent()
         end)
     end
 
+    local DICE_IDS = {
+        LD = "Lucky Dice V3",
+        LD2 = "Lucky Dice II V3",
+        MLD = "Mega Lucky Dice V3",
+        MLD2 = "Mega Lucky Dice II V3",
+    }
+    local DICE_LABEL = { LD = "Lucky Dice", LD2 = "Lucky Dice II", MLD = "Mega Lucky Dice", MLD2 = "Mega Lucky Dice II" }
+    local DICE_RECIPES = {
+        { key = "LD2", input = "LD", inputQty = 5, coins = 100 },
+        { key = "MLD", input = "LD2", inputQty = 500, coins = 1000000 },
+        { key = "MLD2", input = "MLD", inputQty = 3, coins = 3000000 },
+    }
+    local DICE_RECIPE_BY_KEY = {}
+    for _, r in ipairs(DICE_RECIPES) do DICE_RECIPE_BY_KEY[r.key] = r end
+
+    local function fmtInt(n)
+        local s = tostring(math.floor(tonumber(n) or 0))
+        local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+        return (out:gsub("^(%-?),", "%1"))
+    end
+
+    local function planDiceCraft(have, coins, target, reserve)
+        local function n(v) return math.max(0, math.floor(tonumber(v) or 0)) end
+        local cnt = { LD = n(have and have.LD), LD2 = n(have and have.LD2), MLD = n(have and have.MLD), MLD2 = n(have and have.MLD2) }
+        local spendable = math.max(0, (tonumber(coins) or 0) - math.max(0, tonumber(reserve) or 0))
+        local need = {}
+        need.MLD2 = math.max(0, n(target) - cnt.MLD2)
+        need.MLD = math.max(0, need.MLD2 * 3 - cnt.MLD)
+        need.LD2 = math.max(0, need.MLD * 500 - cnt.LD2)
+        local needLD = need.LD2 * 5
+        local coinsNeeded = need.LD2 * 100 + need.MLD * 1000000 + need.MLD2 * 3000000
+        return {
+            have = cnt, need = need, needLD = needLD,
+            missingLD = math.max(0, needLD - cnt.LD),
+            coinsNeeded = coinsNeeded, spendable = spendable,
+            missingCoins = math.max(0, coinsNeeded - spendable),
+        }
+    end
+
+    local function craftableNow(plan, key, capQty)
+        local recipe = DICE_RECIPE_BY_KEY[key]
+        local needed = plan.need[key] or 0
+        if not recipe or needed <= 0 then return 0 end
+        local byInput = math.floor((plan.have[recipe.input] or 0) / recipe.inputQty)
+        local byCoins = math.floor(plan.spendable / recipe.coins)
+        local qty = math.min(needed, byInput, byCoins)
+        if capQty then qty = math.min(qty, capQty) end
+        return math.max(0, qty)
+    end
+
+    local function diceInventory()
+        local have = {}
+        for key, id in pairs(DICE_IDS) do have[key] = inventoryAmount(id) end
+        return have
+    end
+
+    local diceCraft = { running = false, backoff = {}, cap = {}, status = "Off", lastLog = nil }
+    local function diceReport(text)
+        diceCraft.status = text
+        if text ~= diceCraft.lastLog then
+            diceCraft.lastLog = text
+            print("[AUTO DICE]", text)
+        end
+    end
+    local function diceTarget()
+        return math.max(1, math.floor(tonumber(cfg.MegaDice2Keep) or 1))
+    end
+    local function diceShortage(plan)
+        local parts = {}
+        if plan.missingLD > 0 then
+            parts[#parts + 1] = "need " .. fmtInt(plan.missingLD) .. " more Lucky Dice"
+                .. (cfg.AutoDice and " (waiting for Auto Buy Dice / Merchant)" or " (turn on Auto Buy Dice)")
+        end
+        if plan.missingCoins > 0 then
+            parts[#parts + 1] = "need " .. shorten(plan.missingCoins) .. " more RNG Coins"
+        end
+        return table.concat(parts, ", ")
+    end
+    local function composeDice(key, qty)
+        local remote = netRemote("YG_Compose")
+        if not remote then return false, "YG_Compose remote not found" end
+        return pcall(remote.InvokeServer, remote, DICE_IDS[key], qty)
+    end
+
+    local function diceCraftPassInner(target)
+        target = math.max(1, math.floor(tonumber(target) or diceTarget()))
+        if not inEvent() then
+            diceReport("waiting - not inside Christmas RNG")
+            return 0
+        end
+        local crafted = 0
+        for _, recipe in ipairs(DICE_RECIPES) do
+            if not (alive() and cfg.AutoCraftDice) then break end
+            local plan = planDiceCraft(diceInventory(), balance(), target, cfg.CraftCoinReserve)
+            if plan.need.MLD2 <= 0 then break end
+            local key = recipe.key
+            if (diceCraft.backoff[key] or 0) <= os.clock() then
+                local qty = craftableNow(plan, key, diceCraft.cap[key])
+                if qty >= 1 then
+                    local before = plan.have[key]
+                    local ok, res = composeDice(key, qty)
+                    local gained = 0
+                    if ok and res ~= false then
+                        local t0 = os.clock()
+                        repeat
+                            task.wait(0.25)
+                            gained = inventoryAmount(DICE_IDS[key]) - before
+                        until gained > 0 or os.clock() - t0 > 3
+                    end
+                    if gained > 0 then
+                        crafted = crafted + gained
+                        stats.DiceCrafted = (stats.DiceCrafted or 0) + gained
+                        diceReport("crafted " .. fmtInt(gained) .. "x " .. DICE_LABEL[key])
+                        task.wait(1)
+                    else
+                        diceCraft.backoff[key] = os.clock() + 30
+                        if qty > 1 then diceCraft.cap[key] = math.max(1, math.floor(qty / 2)) end
+                        local why = (not ok) and tostring(res) or (res == false and "refused" or "no inventory change")
+                        diceReport("craft of " .. fmtInt(qty) .. "x " .. DICE_LABEL[key] .. " failed (" .. why .. ") - retrying in 30s")
+                        return crafted
+                    end
+                end
+            end
+        end
+        local plan = planDiceCraft(diceInventory(), balance(), target, cfg.CraftCoinReserve)
+        if plan.need.MLD2 <= 0 then
+            diceReport("ready - " .. fmtInt(plan.have.MLD2) .. " Mega Lucky Dice II (keeping " .. target .. ")")
+        elseif crafted == 0 then
+            local short = diceShortage(plan)
+            diceReport(short ~= "" and ("waiting: " .. short) or "waiting for craft retry")
+        end
+        return crafted
+    end
+
+    local function diceCraftPass(target)
+        if diceCraft.running then return 0 end
+        diceCraft.running = true
+        local ok, n = pcall(diceCraftPassInner, target)
+        diceCraft.running = false
+        if not ok then
+            diceReport("error: " .. tostring(n))
+            return 0
+        end
+        return n or 0
+    end
+
+    local function parseBellRang(raw)
+        if type(raw) ~= "string" then return false, nil end
+        local types, second = raw:match("^([^|]*)|?([^|]*)")
+        local gold = false
+        for token in string.gmatch(types or "", "[^,]+") do
+            if token:match("^%s*(.-)%s*$") == "Gold" then
+                gold = true
+                break
+            end
+        end
+        if not gold then return false, nil end
+        return true, (types or "") .. "|" .. (second or "")
+    end
+
+    local function parseCountdown(text)
+        text = tostring(text or "")
+        local h, m, s = text:match("(%d+):(%d+):(%d+)")
+        if h then return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s) end
+        m, s = text:match("(%d+):(%d+)")
+        if m then return tonumber(m) * 60 + tonumber(s) end
+        local only = text:match("(%d+)")
+        return only and tonumber(only) or nil
+    end
+
+    local MEGA_DICE2_ID = DICE_IDS.MLD2
+    local CHEST_BUFF_NAME = "Buffs_Ultra Rng Chest V3 Luck"
+    local function chestBuffActive()
+        local ok, active, left = pcall(function()
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local main = pg and pg:FindFirstChild("Main")
+            local boosts = main and main:FindFirstChild("Boosts")
+            local buff = boosts and boosts:FindFirstChild(CHEST_BUFF_NAME)
+            if not buff then return false, nil end
+            if buff:IsA("GuiObject") and buff.Visible == false then return false, nil end
+            local timeLeft = buff:FindFirstChild("TimeLeft")
+            if not (timeLeft and timeLeft:IsA("GuiObject")) or timeLeft.Visible ~= true then return false, nil end
+            local text = tostring(timeLeft.Text or "")
+            if not text:find("%d") then return false, nil end
+            local secs = parseCountdown(text)
+            if secs and secs <= 1 then return false, secs end
+            return true, secs
+        end)
+        if not ok then return false, nil end
+        return active == true, left
+    end
+
+    local goldGate = { paused = false, busy = false, handledKey = nil, diceKey = nil, phase = "Off", lastLog = nil }
+    local rollInFlight = 0
+    local function goldNote(text)
+        goldGate.phase = text
+        if text ~= goldGate.lastLog then
+            goldGate.lastLog = text
+            print("[GOLD BELL]", text)
+            stats.Last = "Gold Bell: " .. text
+        end
+    end
+    local function readGold()
+        local ok, raw = pcall(function() return LocalPlayer:GetAttribute("RngBellRang") end)
+        if not ok then return false, nil end
+        return parseBellRang(raw)
+    end
+    local function goldPendingNow()
+        if not cfg.AutoUseMegaDice2 then return false end
+        local gold, key = readGold()
+        return gold and key ~= goldGate.handledKey
+    end
+    local function rollBlocked()
+        return goldGate.paused or goldPendingNow()
+    end
+    local function finishGold(key, note)
+        if key then goldGate.handledKey = key end
+        goldGate.paused = false
+        goldNote(note)
+    end
+
+    local function runGoldSequence(startKey)
+        goldGate.paused = true
+        local key = startKey
+        goldNote("Gold Bell detected - normal rolling paused")
+        local t0 = os.clock()
+        while rollInFlight > 0 and os.clock() - t0 < 10 do task.wait(0.05) end
+        while alive() do
+            if not cfg.AutoUseMegaDice2 then
+                goldGate.paused = false
+                goldNote("Auto Use Mega Lucky Dice II turned off - rolling released")
+                return
+            end
+            local gold, nowKey = readGold()
+            if not gold then
+                finishGold(key, "Gold Bell ended before the dice was used - no dice used")
+                return
+            end
+            key = nowKey
+            if not inEvent() then
+                goldNote("Gold Bell - waiting to be inside Christmas RNG")
+                task.wait(1)
+            elseif not chestBuffActive() then
+                goldNote("Gold Bell - waiting for the Mega Chest 2x Luck buff"
+                    .. (cfg.AutoMega and "" or " (Auto Break Mega Chest is OFF)"))
+                task.wait(0.25)
+            else
+                local have = inventoryAmount(MEGA_DICE2_ID)
+                if have < 1 and cfg.AutoCraftDice then
+                    goldNote("Gold Bell + chest buff - crafting a Mega Lucky Dice II")
+                    diceCraftPass(diceTarget())
+                    have = inventoryAmount(MEGA_DICE2_ID)
+                end
+                if have < 1 then
+                    goldNote("Gold Bell + chest buff, but no Mega Lucky Dice II - "
+                        .. (cfg.AutoCraftDice and diceCraft.status or "turn on Auto Craft Dice or get one"))
+                    task.wait(2)
+                else
+                    local stillGold, lastKey = readGold()
+                    if not stillGold then
+                        finishGold(key, "Gold Bell ended right before the dice - no dice used")
+                        return
+                    end
+                    key = lastKey
+                    if not (cfg.AutoUseMegaDice2 and chestBuffActive()) then
+                        task.wait(0.25)
+                    elseif goldGate.diceKey == key then
+                        finishGold(key, "Mega Lucky Dice II already used for this Gold Bell - resuming")
+                        return
+                    else
+                        local remote = netRemote("WJ_ApplyBulk")
+                        if not remote then
+                            goldNote("WJ_ApplyBulk remote not found - staying paused")
+                            task.wait(2)
+                        else
+                            goldGate.diceKey = key
+                            local ok, res = pcall(remote.InvokeServer, remote, MEGA_DICE2_ID, 1)
+                            if not ok or res == false then
+                                finishGold(key, "Mega Lucky Dice II was refused (" .. tostring(res) .. ") - normal rolling resumed")
+                                return
+                            end
+                            stats.MegaDice2Used = (stats.MegaDice2Used or 0) + 1
+                            goldNote("Mega Lucky Dice II used - rolling once")
+                            task.wait(0.4)
+                            local rolled, why = false, nil
+                            for _ = 1, 3 do
+                                local okR, success, msg = pcall(doRoll)
+                                if okR and success then
+                                    rolled = true
+                                    break
+                                end
+                                why = okR and msg or success
+                                if not (okR and type(msg) == "string") then break end
+                                task.wait(1)
+                            end
+                            task.wait(0.5)
+                            finishGold(key, rolled and "Gold Bell roll done with Mega Lucky Dice II - normal rolling resumed"
+                                or ("Gold Bell roll failed (" .. tostring(why) .. ") - normal rolling resumed"))
+                            return
+                        end
+                    end
+                end
+            end
+        end
+        goldGate.paused = false
+    end
+
+    local function goldTick()
+        if goldGate.busy then return end
+        if not cfg.AutoUseMegaDice2 then
+            goldGate.paused = false
+            goldGate.phase = "Off"
+            return
+        end
+        local gold, key = readGold()
+        if not gold then
+            goldGate.handledKey = nil
+            goldGate.phase = "Watching for a Gold Bell"
+            return
+        end
+        if key == goldGate.handledKey then return end
+        goldGate.busy = true
+        local ok, err = pcall(runGoldSequence, key)
+        goldGate.busy = false
+        goldGate.paused = false
+        if not ok then
+            goldGate.handledKey = key
+            goldNote("error: " .. tostring(err))
+        end
+    end
+
+    loop("DiceCraft", 4, function() return cfg.AutoCraftDice end, function() diceCraftPass() end)
+    loop("GoldBell", 0.25, function() return true end, goldTick)
+
     local joinFails = 0
     loop("Join", 8, function() return cfg.AutoJoin end, function()
         if inEvent() then joinFails = 0 return end
@@ -3504,8 +3843,10 @@ local function setupChristmasRngEvent()
     for idx = 1, MAX_ROLL_THREADS do
         task.spawn(function()
             while alive() do
-                if cfg.AutoRoll and idx <= cfg.RollThreads and inEvent() then
+                if cfg.AutoRoll and idx <= cfg.RollThreads and inEvent() and not rollBlocked() then
+                    rollInFlight = rollInFlight + 1
                     local ok, success = pcall(doRoll)
+                    rollInFlight = rollInFlight - 1
                     if ok and success then
                         if cfg.RollDelay > 0 then task.wait(cfg.RollDelay) else task.wait() end
                     else
@@ -3558,6 +3899,7 @@ local function setupChristmasRngEvent()
         NextIn = nil,
         Target = nil,
         Raw = {},
+        RunRaw = {},
         RawSeen = false,
         LastCurrentKey = nil,
         LastNextKey = nil,
@@ -3585,35 +3927,98 @@ local function setupChristmasRngEvent()
 
     function weather.Describe(e)
         if not e then return "none" end
-        return string.format("Zone %d (%s) @ %d [%s]", e.Zone, WEATHER_ZONES[e.Zone].Name, e.Timestamp, weather.Clock(e.Timestamp))
+        return string.format("Zone %d (%s) @ %d [%s]", e.Zone, WEATHER_ZONES[e.Zone].Name, math.floor(e.Timestamp), weather.Clock(e.Timestamp))
+    end
+
+    local NEXT_WEATHER_ZONE = { [2] = 3, [3] = 4, [4] = 5, [5] = 2 }
+    local WEATHER_STALE_GRACE = 10
+
+    function weather.ParseStamp(zone, raw)
+        if typeof(raw) ~= "string" then return nil end
+        local z, t = string.match(raw, "^%s*ChristmasRng%s+Z(%d+):(%d+)%s*$")
+        t = tonumber(t)
+        if tonumber(z) ~= zone or not t then return nil end
+        if t > 1e11 then t = t / 1000 end
+        return t
+    end
+
+    function weather.ParseRun(zone, raw)
+        if typeof(raw) ~= "string" then return nil end
+        local z, stamp = string.match(raw, "^%s*(%d+)%-(%d+)%s*$")
+        stamp = tonumber(stamp)
+        if tonumber(z) ~= zone or not stamp then return nil end
+        if stamp > 1e11 then stamp = stamp / 1000 end
+        return stamp
     end
 
     function weather.ReadStamp(zone)
         local raw = workspace:GetAttribute(WEATHER_ZONES[zone].Attr)
-        if typeof(raw) ~= "string" then return nil, raw end
-        local z, t = string.match(raw, "^%s*ChristmasRng%s+Z(%d+):(%d+)%s*$")
-        t = tonumber(t)
-        if tonumber(z) ~= zone or not t then return nil, raw end
-        if t > 1e11 then t = math.floor(t / 1000) end
-        return t, raw
+        return weather.ParseStamp(zone, raw), raw
+    end
+
+    function weather.Resolve(now, runRaw, endRaw)
+        local s = { Now = now, Raw = {}, Parsed = {}, RunRaw = {}, RunParsed = {}, Status = "no-run" }
+        local activeZone, activeStart
+        for zone = 2, 5 do
+            s.Raw[zone] = endRaw[zone]
+            s.Parsed[zone] = weather.ParseStamp(zone, endRaw[zone])
+            s.RunRaw[zone] = runRaw[zone]
+            local start = weather.ParseRun(zone, runRaw[zone])
+            s.RunParsed[zone] = start
+            if start and start <= now + WEATHER_STALE_GRACE and (not activeStart or start > activeStart) then
+                activeZone, activeStart = zone, start
+            end
+        end
+        if not activeZone then return s end
+        local endAt = s.Parsed[activeZone]
+        if endAt and endAt <= activeStart then endAt = nil end
+        if endAt and now - endAt > WEATHER_STALE_GRACE then
+            s.Status = "stale"
+            s.StaleZone = activeZone
+            return s
+        end
+        s.Status = "ok"
+        s.Current = { Zone = activeZone, Timestamp = activeStart, End = endAt }
+        if endAt then
+            s.Remaining = endAt - now
+            s.Next = { Zone = NEXT_WEATHER_ZONE[activeZone], Timestamp = endAt }
+        end
+        return s
+    end
+
+    function weather.Countdown(sec)
+        sec = math.max(0, math.floor(tonumber(sec) or 0))
+        local h, m, r = math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60
+        if h > 0 then return string.format("%d:%02d:%02d", h, m, r) end
+        return string.format("%02d:%02d", m, r)
+    end
+
+    function weather.LabelText(s)
+        if type(s) ~= "table" or s.Status == "no-run" then
+            return "Active: Unknown (waiting for weather data)"
+        end
+        if s.Status == "stale" then
+            local z = WEATHER_ZONES[s.StaleZone]
+            return "Active: Unknown (" .. (z and z.Name or "weather") .. " ended - waiting for the next weather)"
+        end
+        local a = WEATHER_ZONES[s.Current.Zone]
+        local n = WEATHER_ZONES[NEXT_WEATHER_ZONE[s.Current.Zone]]
+        local txt = "Active: " .. a.Name .. " - " .. a.Weather
+        if s.Remaining then
+            local clock = weather.Countdown(s.Remaining)
+            return txt .. " (ends in " .. clock .. ")\nNext: " .. n.Name .. " - " .. n.Weather .. " in " .. clock
+        end
+        return txt .. " (end time not published yet)\nNext: " .. n.Name .. " - " .. n.Weather
     end
 
     function weather.Read()
         local now = workspace:GetServerTimeNow()
-        local s = { Now = now, Raw = {}, Parsed = {} }
+        local runRaw, endRaw = {}, {}
         for zone = 2, 5 do
-            local t, raw = weather.ReadStamp(zone)
-            s.Raw[zone], s.Parsed[zone] = raw, t
-            if t then
-                local e = { Zone = zone, Timestamp = t }
-                if t <= now then
-                    if not s.Current or t > s.Current.Timestamp then s.Current = e end
-                elseif not s.Next or t < s.Next.Timestamp then
-                    s.Next = e
-                end
-            end
+            runRaw[zone] = workspace:GetAttribute("ChristmasRngWeatherRun_" .. zone)
+            endRaw[zone] = workspace:GetAttribute(WEATHER_ZONES[zone].Attr)
         end
-        return s
+        return weather.Resolve(now, runRaw, endRaw)
     end
 
     function weather.Select(s)
@@ -3621,8 +4026,14 @@ local function setupChristmasRngEvent()
         if s.Next and (s.Next.Timestamp - s.Now) <= c.PreTeleportSeconds then
             return s.Next, "pre-teleport"
         end
-        if c.FollowActiveWeather and s.Current and (s.Now - s.Current.Timestamp) < c.WeatherDuration then
-            return s.Current, "active-weather"
+        if c.FollowActiveWeather and s.Current then
+            local running
+            if s.Current.End then
+                running = s.Now < s.Current.End
+            else
+                running = (s.Now - s.Current.Timestamp) < c.WeatherDuration
+            end
+            if running then return s.Current, "active-weather" end
         end
         if s.Next then return nil, "waiting-for-lead-window" end
         return nil, "waiting-for-schedule"
@@ -3706,8 +4117,11 @@ local function setupChristmasRngEvent()
         local tg = weather.Target
         weather.Log("==================== STATUS ====================")
         weather.Log("ServerNow:", string.format("%.2f [%s]", s.Now, weather.Clock(s.Now)))
+        weather.Log("WeatherState:", tostring(s.Status))
         for zone = 2, 5 do
-            weather.Log(string.format("Z%d raw=%s parsed=%s", zone, tostring(s.Raw[zone]), tostring(s.Parsed[zone])))
+            weather.Log(string.format("Z%d run=%s start=%s | end raw=%s end=%s", zone,
+                tostring(s.RunRaw and s.RunRaw[zone]), tostring(s.RunParsed and s.RunParsed[zone]),
+                tostring(s.Raw[zone]), tostring(s.Parsed[zone])))
         end
         local cur = weather.Describe(s.Current)
         if s.Current then
@@ -3744,6 +4158,12 @@ local function setupChristmasRngEvent()
                     weather.Log(string.format("Attribute changed: %s = %s", WEATHER_ZONES[zone].Attr, tostring(s.Raw[zone])))
                 end
                 weather.Raw[zone] = s.Raw[zone]
+            end
+            if s.RunRaw[zone] ~= weather.RunRaw[zone] then
+                if weather.RawSeen then
+                    weather.Log(string.format("Attribute changed: ChristmasRngWeatherRun_%d = %s", zone, tostring(s.RunRaw[zone])))
+                end
+                weather.RunRaw[zone] = s.RunRaw[zone]
             end
         end
         weather.RawSeen = true
@@ -3954,15 +4374,20 @@ local function setupChristmasRngEvent()
         end
     end)
     local evWeatherLbl = label(evWeather, "Weather: -")
+    local function refreshWeatherLabel()
+        local ok, s = pcall(weather.Read)
+        local txt = ok and weather.LabelText(s) or "Active: Unknown (weather attributes unreadable)"
+        pcall(function() evWeatherLbl:SetText(txt) end)
+    end
+    for zone = 2, 5 do
+        pcall(function()
+            track(workspace:GetAttributeChangedSignal("ChristmasRngWeatherRun_" .. zone):Connect(refreshWeatherLabel))
+            track(workspace:GetAttributeChangedSignal(WEATHER_ZONES[zone].Attr):Connect(refreshWeatherLabel))
+        end)
+    end
     task.spawn(function()
         while alive() do
-            local a, n = weather.Active and WEATHER_ZONES[weather.Active], weather.Next and WEATHER_ZONES[weather.Next]
-            local txt = "Active: " .. (a and (a.Name .. " - " .. a.Weather) or "Unknown")
-            if n and weather.NextIn then
-                local sec = math.max(0, math.floor(weather.NextIn))
-                txt = txt .. " | Next: " .. n.Name .. " " .. string.format("%02d:%02d", sec // 60, sec % 60)
-            end
-            pcall(function() evWeatherLbl:SetText(txt) end)
+            refreshWeatherLabel()
             task.wait(1)
         end
     end)
@@ -3973,6 +4398,43 @@ local function setupChristmasRngEvent()
     toggle(evLuckyDice, "Auto Use Mega Lucky Dice", cfg.UseDice3, function(v) cfg.UseDice3 = v end)
     evLuckyDice:AddSlider({ Name = "Dice Use Delay", Min = 0.2, Max = 30, Default = cfg.DiceInterval, Decimals = 0.1, Suffix = "s",
         Callback = function(v) cfg.DiceInterval = tonumber(v) or 1 end })
+
+    local evDiceCraft = section(subUp, "Dice Crafting")
+    toggle(evDiceCraft, "Auto Craft Dice (Lucky Dice II > Mega > Mega II)", cfg.AutoCraftDice, function(v)
+        cfg.AutoCraftDice = v
+        if v then task.spawn(diceCraftPass) else diceReport("Off") end
+    end)
+    evDiceCraft:AddSlider({ Name = "Mega Lucky Dice II To Keep", Min = 1, Max = 10, Default = cfg.MegaDice2Keep, Decimals = 1,
+        Callback = function(v) cfg.MegaDice2Keep = math.max(1, math.min(10, math.floor(tonumber(v) or 1))) end })
+    evDiceCraft:AddTextbox({ Name = "Keep At Least (RNG Coins, e.g. 0 or 5M)", Default = "0", Finished = false, Callback = function(v)
+        cfg.CraftCoinReserve = math.max(0, parseNumberInput(v) or 0)
+    end })
+    local diceCraftLbl = label(evDiceCraft, "Dice: -")
+    label(evDiceCraft, "Crafts only up to the Mega Lucky Dice II target. Basic Lucky Dice come from the Dice Merchant (Auto Buy Dice).")
+
+    local evGoldBell = section(subUp, "Gold Bell + Mega Lucky Dice II")
+    toggle(evGoldBell, "Auto Use Mega Lucky Dice II (Gold Bell + Chest Luck)", cfg.AutoUseMegaDice2, function(v)
+        cfg.AutoUseMegaDice2 = v
+    end)
+    local goldBellLbl = label(evGoldBell, "Gold Bell: Off")
+    label(evGoldBell, "On a Gold Bell, Auto Roll pauses until the Mega Chest 2x Luck buff is up, then uses 1 Mega Lucky Dice II and rolls once. Needs Auto Break Mega Chest + Farming tab breaking.")
+
+    task.spawn(function()
+        while alive() do
+            pcall(function()
+                local have = diceInventory()
+                diceCraftLbl:SetText(string.format("Dice: %s Lucky | %s II | %s Mega | %s Mega II (crafted %s)\n%s",
+                    fmtInt(have.LD), fmtInt(have.LD2), fmtInt(have.MLD), fmtInt(have.MLD2),
+                    fmtInt(stats.DiceCrafted), cfg.AutoCraftDice and diceCraft.status or "Auto Craft Dice is off"))
+                local buffOn, buffLeft = chestBuffActive()
+                goldBellLbl:SetText(string.format("Gold Bell: %s\nChest buff: %s | Normal rolling: %s | Mega II used: %s",
+                    goldGate.phase,
+                    buffOn and ("active" .. (buffLeft and (" (" .. weather.Countdown(buffLeft) .. ")") or "")) or "not active",
+                    rollBlocked() and "paused" or "running", fmtInt(stats.MegaDice2Used)))
+            end)
+            task.wait(1)
+        end
+    end)
 
     local evSell = section(subPets, "Auto Sell Pets (Pet Merchant)")
     toggle(evSell, "Auto Sell Pets", cfg.AutoSell, function(v) cfg.AutoSell = v end)
@@ -4058,6 +4520,13 @@ local function setupChristmasRngEvent()
         Config = cfg, Stats = stats,
         Join = enterEvent, SellNow = function() return sellPass(true) end,
         Upgrade = pickUpgrade,
+        CraftDice = function(target) return diceCraftPass(target) end,
+        Debug = {
+            planDiceCraft = planDiceCraft, craftableNow = craftableNow, diceInventory = diceInventory,
+            parseBellRang = parseBellRang, parseCountdown = parseCountdown, chestBuffActive = chestBuffActive,
+            goldGate = goldGate, rollBlocked = rollBlocked, diceCraft = diceCraft,
+            weatherRead = weather.Read, weatherResolve = weather.Resolve, weatherLabel = weather.LabelText,
+        },
     }
 end
 setupChristmasRngEvent()
@@ -4570,11 +5039,21 @@ local function setText(obj, text)
     if obj and type(obj.SetText) == "function" then pcall(obj.SetText, obj, text) end
 end
 
+pcall(function()
+    LocalPlayer.PlayerScripts.Scripts.Core["Server Closing"].Enabled = false
+end)
+pcall(function()
+    LocalPlayer.PlayerScripts.Scripts.Core["Idle Tracking"].Enabled = false
+end)
+pcall(function()
+    local Network = require(ReplicatedStorage.Library.Client.Network)
+    Network.Fire("Idle Tracking: Stop Timer")
+end)
 track(LocalPlayer.Idled:Connect(function()
     if not state.alive or not state.antiAfk then return end
     pcall(function()
         VirtualUser:CaptureController()
-        VirtualUser:ClickButton2(Vector2.new(0, 0))
+        VirtualUser:ClickButton2(Vector2.new())
     end)
 end))
 
