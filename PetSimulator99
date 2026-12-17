@@ -1969,10 +1969,10 @@ local function setupChristmasRngEvent()
     end
 
     local goldGate = {
-        paused = false, busy = false, handledKey = nil, consumePending = false,
-        state = "Off", phase = "Off", lastLog = nil,
-        goldActive = false, diceCount = 0, diceConsumed = false, chestBroken = false, buffActive = false,
-        armed = false, nextArmCheck = 0, waitLeft = nil,
+        enabled = false, paused = false, busy = false, sawInactive = false, consumePending = false,
+        state = "Off", phase = "Off", detail = nil, lastLog = nil, eventKey = nil, handledKey = nil,
+        goldActive = false, diceCount = 0, diceConsumed = false, chestBroken = false,
+        buffActive = false, buffLeft = nil, waitLeft = nil,
     }
     local rollInFlight = 0
     local function goldNote(state, text)
@@ -1980,7 +1980,7 @@ local function setupChristmasRngEvent()
         goldGate.phase = text
         if text ~= goldGate.lastLog then
             goldGate.lastLog = text
-            print("[GOLD BELL]", text)
+            print("[GOLD BELL]", "[" .. tostring(state) .. "] " .. tostring(text))
             stats.Last = "Gold Bell: " .. text
         end
     end
@@ -1989,120 +1989,142 @@ local function setupChristmasRngEvent()
         if not ok then return false, nil end
         return parseBellRang(raw)
     end
-    local function goldPendingNow()
-        if not cfg.AutoUseMegaDice2 then return false end
-        local gold, key = readGold()
-        return gold and key ~= goldGate.handledKey
-    end
-    local function rollBlocked()
-        return goldGate.paused or (goldGate.armed and goldPendingNow())
+    local function goldClock(sec)
+        sec = math.max(0, math.floor(tonumber(sec) or 0))
+        return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
     end
     local function goldTimeout()
         return math.max(30, math.min(600, tonumber(cfg.GoldWaitTimeout) or 180))
     end
-    local function goldFeasible()
-        if chestBuffActive() then return true end
-        if not cfg.AutoMega then return false, "Auto Break Mega Chest is OFF" end
-        if not inEvent() then return false, "not inside Christmas RNG" end
-        if findMegaChest() then return true end
-        local left = megaWait()
-        if left == nil then return false, "Mega Chest timer not found" end
-        if left <= 0 then return true end
-        if left + 30 <= goldTimeout() then return true end
-        return false, "next Mega Chest in " .. math.ceil(left) .. "s (over the " .. goldTimeout() .. "s wait limit)"
+    local function goldResetFlags()
+        goldGate.diceConsumed, goldGate.chestBroken, goldGate.buffActive = false, false, false
+        goldGate.buffLeft, goldGate.waitLeft, goldGate.detail = nil, nil, nil
+    end
+    local function goldArm()
+        goldGate.enabled = true
+        goldGate.paused = false
+        goldResetFlags()
+        local gold, key = readGold()
+        goldGate.goldActive = gold
+        if gold then
+            goldGate.sawInactive = false
+            goldGate.handledKey = key
+            goldNote("WaitingForCurrentBellToEnd", "Armed - a Gold Bell was already active when enabled; no dice used, waiting for it to end")
+        else
+            goldGate.sawInactive = true
+            goldNote("WatchingForNewGoldBell", "Armed - watching for a new Gold Bell")
+        end
+    end
+    local function goldDisarm()
+        goldGate.enabled = false
+        goldGate.paused = false
+        goldGate.sawInactive = false
+        goldResetFlags()
+        goldNote("Off", "Off")
+    end
+    local function goldNewEventNow()
+        if not (cfg.AutoUseMegaDice2 and goldGate.enabled) then return false end
+        local gold = readGold()
+        if not gold then
+            goldGate.sawInactive = true
+            return false
+        end
+        return goldGate.sawInactive
+    end
+    local function rollBlocked()
+        return (goldGate.paused and cfg.AutoUseMegaDice2 == true) or goldNewEventNow()
     end
     local function finishGold(key, state, note)
-        if key then goldGate.handledKey = key end
+        goldGate.handledKey = key or goldGate.handledKey
+        goldGate.sawInactive = false
         goldGate.paused = false
+        goldGate.waitLeft = nil
         goldNote(state, note)
     end
 
-    local GOLD_CONSUME_REMOTES = { "WJ_ApplyBulk", "LuckyDice_ConsumeMega_V3" }
-    local function consumeMegaDice2()
+    local GOLD_CONSUME_REMOTE = "WJ_ApplyBulk"
+    local GOLD_CONSUME_FALLBACK = "LuckyDice_ConsumeMega_V3"
+    local function consumeMegaDice2(before)
         if goldGate.consumePending then return false, "a consume request is already pending" end
+        local name, remote = GOLD_CONSUME_REMOTE, netRemote(GOLD_CONSUME_REMOTE)
+        if not remote then name, remote = GOLD_CONSUME_FALLBACK, netRemote(GOLD_CONSUME_FALLBACK) end
+        if not remote then return false, "no Mega Lucky Dice consume remote found" end
         goldGate.consumePending = true
-        local before = inventoryAmount(MEGA_DICE2_ID)
-        if before < 1 then
+        local done, ok, res = false, nil, nil
+        task.spawn(function()
+            ok, res = pcall(remote.InvokeServer, remote, MEGA_DICE2_ID, 1)
+            done = true
             goldGate.consumePending = false
-            return false, "no Mega Lucky Dice II in inventory"
-        end
-        local tried = {}
-        for _, name in ipairs(GOLD_CONSUME_REMOTES) do
-            local remote = netRemote(name)
-            if remote then
-                tried[#tried + 1] = name
-                local ok, res = pcall(remote.InvokeServer, remote, MEGA_DICE2_ID, 1)
-                local after, t0 = before, os.clock()
-                repeat
-                    task.wait(0.25)
-                    after = inventoryAmount(MEGA_DICE2_ID)
-                until after < before or os.clock() - t0 > 5
-                if after < before then
-                    goldGate.consumePending = false
-                    return true, name
-                end
-                if ok and res ~= false then
-                    goldGate.consumePending = false
-                    return false, name .. " answered but the inventory did not change - not retried"
-                end
-            end
-        end
-        goldGate.consumePending = false
-        if #tried == 0 then return false, "no Mega Lucky Dice consume remote found" end
-        return false, "refused by " .. table.concat(tried, ", ")
+        end)
+        local after, t0, answeredAt = before, os.clock(), nil
+        repeat
+            task.wait(0.25)
+            after = inventoryAmount(MEGA_DICE2_ID)
+            if done and not answeredAt then answeredAt = os.clock() end
+        until after < before or (answeredAt and os.clock() - answeredAt > 3) or os.clock() - t0 > 8
+        if after == before - 1 then return true, name end
+        if after < before then return true, name .. " (inventory dropped by " .. fmtInt(before - after) .. ")" end
+        if not done then return false, name .. " did not answer in 8s" end
+        if not ok then return false, name .. " error: " .. tostring(res) end
+        if res == false then return false, name .. " refused" end
+        return false, name .. " answered but the inventory did not change"
     end
 
     local function runGoldSequence(key)
-        goldGate.diceConsumed, goldGate.chestBroken, goldGate.buffActive, goldGate.waitLeft = false, false, false, nil
-        local have = inventoryAmount(MEGA_DICE2_ID)
-        goldGate.diceCount = have
-        if have < 1 then
-            finishGold(key, "GoldNoDice", "Gold Bell active, no Mega Lucky Dice II - rolling continues")
-            return
-        end
-        local feasible, why = goldFeasible()
-        if not feasible then
-            finishGold(key, "Skipped", "Gold Bell skipped (" .. tostring(why) .. ") - no dice used, rolling continues")
-            return
-        end
+        goldGate.eventKey = key
+        goldResetFlags()
         goldGate.paused = true
-        goldNote("Pausing", "Gold Bell + Mega Lucky Dice II - normal rolling paused")
+        goldNote("PausingRolls", "New Gold Bell detected - normal rolling paused")
         local t0 = os.clock()
         while rollInFlight > 0 and os.clock() - t0 < 10 do task.wait(0.05) end
         if not cfg.AutoUseMegaDice2 then
-            finishGold(nil, "Off", "Auto Use Mega Lucky Dice II turned off - rolling released")
+            finishGold(key, "ToggleDisabled", "Toggle turned off - cancelled, rolling released")
             return
         end
         if not readGold() then
-            finishGold(key, "Watching", "Gold Bell was used by a roll already in progress - no dice used")
+            finishGold(key, "GoldBellEnded", "Gold Bell was used by a roll already in progress - no dice used, rolling released")
             return
         end
-        goldNote("Consuming", "Consuming 1 Mega Lucky Dice II")
-        local consumed, detail = consumeMegaDice2()
+        local have = inventoryAmount(MEGA_DICE2_ID)
+        goldGate.diceCount = have
+        if have < 1 then
+            finishGold(key, "RollingWithGoldBellOnly", "No Mega Lucky Dice II V3 - event handled, rolling with Gold Bell only")
+            return
+        end
+        goldNote("ConsumingMegaDice", "Using 1 Mega Lucky Dice II V3 (" .. fmtInt(have) .. " owned)")
+        local consumed, detail = consumeMegaDice2(have)
         if not consumed then
-            finishGold(key, "ConsumeFailed", "Mega Lucky Dice II not consumed (" .. tostring(detail) .. ") - rolling resumed")
+            finishGold(key, "ConsumeFailed", "Mega Lucky Dice II V3 not used (" .. tostring(detail) .. ") - not retried, rolling released")
             return
         end
         goldGate.diceConsumed = true
         goldGate.diceCount = inventoryAmount(MEGA_DICE2_ID)
         stats.MegaDice2Used = (stats.MegaDice2Used or 0) + 1
-        print("[GOLD BELL]", "Mega Lucky Dice II consumed via " .. tostring(detail))
+        print("[GOLD BELL]", "Mega Lucky Dice II V3 consumed via " .. tostring(detail) .. " (" .. fmtInt(have) .. " -> " .. fmtInt(goldGate.diceCount) .. ")")
+        if not cfg.AutoUseMegaDice2 then
+            finishGold(key, "ToggleDisabled", "Toggle turned off after the dice was used - rolling released")
+            return
+        end
 
-        local deadline = os.clock() + goldTimeout()
+        local limit = goldTimeout()
+        local deadline = os.clock() + limit
         local chestSeen = findMegaChest() ~= nil
         local chestWasDue = false
+        goldNote("WaitingForChestBuff", "Dice used - waiting up to " .. limit .. "s for the x2 Chest Luck buff")
         while alive() do
             if not cfg.AutoUseMegaDice2 then
-                finishGold(key, "Off", "Auto Use Mega Lucky Dice II turned off - rolling released")
+                finishGold(key, "ToggleDisabled", "Toggle turned off - wait cancelled, rolling released")
                 return
             end
             if not readGold() then
-                finishGold(key, "Watching", "Gold Bell ended while waiting - rolling resumed")
+                finishGold(key, "GoldBellEnded", "Gold Bell ended during the wait - event handled, rolling released")
                 return
             end
-            if chestBuffActive() then
-                goldGate.chestBroken, goldGate.buffActive = true, true
-                finishGold(key, "BuffActive", "x2 Chest Luck confirmed - rolling resumed")
+            local buffOn, buffLeft = chestBuffActive()
+            if buffOn then
+                goldGate.chestBroken, goldGate.buffActive, goldGate.buffLeft = true, true, buffLeft
+                finishGold(key, "RollingWithFullBuffs", "x2 Chest Luck confirmed" .. (buffLeft and (" (" .. goldClock(buffLeft) .. " left)") or "")
+                    .. " - rolling resumed with Gold Bell + Mega Lucky Dice II V3 + x2 Chest Luck")
                 return
             end
             local chest = findMegaChest()
@@ -2112,19 +2134,24 @@ local function setupChristmasRngEvent()
             elseif left and left <= 0 then
                 chestWasDue = true
             end
-            if not chest and (chestSeen or (chestWasDue and left and left > 0)) then
+            if not chest and (chestSeen or (chestWasDue and left and left > 0)) and not goldGate.chestBroken then
                 goldGate.chestBroken = true
+                goldNote("WaitingForChestBuff", "Mega Chest broken - waiting for the x2 Chest Luck buff to show")
             end
             goldGate.waitLeft = math.max(0, math.ceil(deadline - os.clock()))
             if goldGate.chestBroken then
-                goldNote("WaitingBuff", "Mega Chest broken - waiting for the x2 Chest Luck buff")
+                goldGate.detail = "chest broken, buff not shown yet"
             elseif chest then
-                goldNote("WaitingChest", "Mega Chest is up - waiting for it to be broken")
+                goldGate.detail = "Mega Chest is up - break it"
+            elseif left and left > 0 then
+                goldGate.detail = "Mega Chest spawns in " .. goldClock(left)
             else
-                goldNote("WaitingChest", "Waiting for the Mega Chest" .. (left and left > 0 and (" (spawns in " .. math.ceil(left) .. "s)") or ""))
+                goldGate.detail = "waiting for the Mega Chest"
             end
+            if not cfg.AutoMega then goldGate.detail = goldGate.detail .. " (Auto Break Mega Chest is OFF)" end
             if os.clock() >= deadline then
-                finishGold(key, "TimedOut", "No x2 Chest Luck after " .. goldTimeout() .. "s - rolling resumed (buff NOT confirmed)")
+                goldNote("TimedOut", "No x2 Chest Luck after " .. limit .. "s - timed out (buff NOT confirmed)")
+                finishGold(key, "RollingWithGoldBellAndMegaDice", "Timed out - rolling resumed with Gold Bell + Mega Lucky Dice II V3 only (no second dice)")
                 return
             end
             task.wait(0.25)
@@ -2135,39 +2162,36 @@ local function setupChristmasRngEvent()
     local function goldTick()
         if goldGate.busy then return end
         if not cfg.AutoUseMegaDice2 then
-            goldGate.paused, goldGate.armed = false, false
-            goldGate.state, goldGate.phase = "Off", "Off"
+            if goldGate.enabled or goldGate.state ~= "Off" then goldDisarm() end
             return
         end
-        if os.clock() >= goldGate.nextArmCheck then
-            goldGate.nextArmCheck = os.clock() + 1
-            goldGate.diceCount = inventoryAmount(MEGA_DICE2_ID)
-            goldGate.armed = goldGate.diceCount >= 1 and (goldFeasible())
+        if not goldGate.enabled then
+            goldArm()
+            return
         end
         local gold, key = readGold()
         goldGate.goldActive = gold
         if not gold then
-            goldGate.handledKey = nil
-            if goldGate.state ~= "Watching" then
-                goldGate.state = "Watching"
-                goldGate.phase = "Watching for a Gold Bell"
+            goldGate.sawInactive = true
+            if goldGate.state ~= "WatchingForNewGoldBell" then
+                goldNote("WatchingForNewGoldBell", "Gold Bell ended - watching for a new Gold Bell")
             end
             return
         end
-        if key == goldGate.handledKey then return end
+        if not goldGate.sawInactive then return end
         goldGate.busy = true
         local ok, err = pcall(runGoldSequence, key)
         goldGate.busy = false
         goldGate.paused = false
-        goldGate.consumePending = false
         if not ok then
             goldGate.handledKey = key
-            goldNote("Error", "error: " .. tostring(err) .. " - rolling resumed")
+            goldGate.sawInactive = false
+            goldNote("Error", "error: " .. tostring(err) .. " - rolling released")
         end
     end
 
     loop("DiceCraft", 4, function() return cfg.AutoCraftDice end, function() diceCraftPass() end)
-    loop("GoldBell", 0.25, function() return true end, goldTick)
+    loop("GoldBell", 0.1, function() return true end, goldTick)
 
     local joinFails = 0
     loop("Join", 8, function() return cfg.AutoJoin end, function()
@@ -2643,12 +2667,16 @@ local function setupChristmasRngEvent()
     local evGoldBell = section(subDice, "Gold Bell + Mega Lucky Dice II")
     toggle(evGoldBell, "Auto Use Mega Lucky Dice II (Gold Bell + Chest Luck)", cfg.AutoUseMegaDice2, function(v)
         cfg.AutoUseMegaDice2 = v
+        if v then
+            goldGate.enabled = false
+            goldGate.sawInactive = false
+        end
     end)
     evGoldBell:AddSlider({ Name = "Max Wait For Chest Luck", Min = 30, Max = 600, Default = cfg.GoldWaitTimeout, Decimals = 1, Suffix = "s",
         Callback = function(v) cfg.GoldWaitTimeout = math.max(30, math.min(600, math.floor(tonumber(v) or 180))) end })
     local goldBellLbl = label(evGoldBell, "Gold Bell: Off")
-    label(evGoldBell, "On a Gold Bell with a Mega Lucky Dice II: pauses rolling, uses 1 dice, waits for the Mega Chest x2 Luck, then resumes. With no dice it keeps rolling.")
-    label(evGoldBell, "Needs: Auto Roll + Auto Break Mega Chest (Chests & Weather) + Farming tab breaking.")
+    label(evGoldBell, "After a new Gold Bell, pause rolls, use one Mega Lucky Dice II V3, then wait up to this many seconds for the Mega Chest x2 Luck buff. If the buff does not appear before the timeout, resume rolling with Gold Bell + Mega Lucky Dice II V3 only. Enabling this toggle does not use a dice immediately.")
+    label(evGoldBell, "No Mega Lucky Dice II V3 = rolling just continues. For the x2 buff to appear in time, turn on Auto Break Mega Chest (Chests & Weather) + Farming tab breaking.")
 
     local evLuckyDice = section(subDice, "Use Lucky Dice (Timer)")
     toggle(evLuckyDice, "Auto Use Lucky Dice", cfg.UseDice1, function(v) cfg.UseDice1 = v end)
@@ -2837,10 +2865,15 @@ local function setupChristmasRngEvent()
     label(evPot, "Drinks a picked potion only when that boost is not already running.")
 
     local GOLD_STATE_TEXT = {
-        Off = "off", Watching = "watching", GoldNoDice = "no dice - rolling", Skipped = "skipped - rolling",
-        Pausing = "pausing", Consuming = "using dice", ConsumeFailed = "dice not used - rolling",
-        WaitingChest = "waiting for chest", WaitingBuff = "waiting for x2 buff", BuffActive = "x2 confirmed - rolling",
-        TimedOut = "timed out - rolling", Error = "error - rolling",
+        Off = "Off", WatchingForNewGoldBell = "Watching for a new Gold Bell",
+        WaitingForCurrentBellToEnd = "Waiting for the current Gold Bell to end",
+        PausingRolls = "Pausing rolls", ConsumingMegaDice = "Using 1 Mega Lucky Dice II V3",
+        WaitingForChestBuff = "Waiting for x2 Chest Luck", TimedOut = "Timed out",
+        RollingWithFullBuffs = "Rolling: Gold Bell + Mega Dice II + x2 Chest Luck",
+        RollingWithGoldBellAndMegaDice = "Rolling: Gold Bell + Mega Dice II (no x2)",
+        RollingWithGoldBellOnly = "Rolling: Gold Bell only (no Mega Dice II)",
+        ToggleDisabled = "Toggle off - released", GoldBellEnded = "Gold Bell ended - released",
+        ConsumeFailed = "Dice not used - released", Error = "Error - released",
     }
     task.spawn(function()
         while alive() do
@@ -2850,17 +2883,22 @@ local function setupChristmasRngEvent()
                     fmtInt(have.LD), fmtInt(have.LD2), fmtInt(have.MLD), fmtInt(have.MLD2),
                     fmtInt(stats.DiceCrafted), cfg.AutoCraftDice and diceCraft.status or "Auto Craft Dice is off"))
                 local buffOn, buffLeft = chestBuffActive()
-                local flags = string.format("Gold %s | Dice %s | Used %s | Chest %s | x2 %s",
-                    goldGate.goldActive and "yes" or "no", fmtInt(have.MLD2),
-                    goldGate.diceConsumed and "yes" or "no", goldGate.chestBroken and "broken" or "-",
-                    buffOn and ("on" .. (buffLeft and (" " .. weather.Countdown(buffLeft)) or "")) or "off")
-                goldBellLbl:SetText(string.format("Gold Bell: %s%s\n%s\n%s | Rolling: %s | Mega II used: %s",
+                local x2
+                if goldGate.buffActive or buffOn then
+                    x2 = "confirmed" .. (buffOn and buffLeft and (" (" .. weather.Countdown(buffLeft) .. " left)") or "")
+                else
+                    x2 = "not confirmed"
+                end
+                goldBellLbl:SetText(string.format(
+                    "Phase: %s\n%s%s\nGold Bell: %s | Dice used: %s | x2 Chest Luck: %s\nTimeout: %s | Rolling: %s | Mega II owned: %s (used %s)",
                     GOLD_STATE_TEXT[goldGate.state] or tostring(goldGate.state),
-                    goldGate.paused and goldGate.waitLeft and (" (" .. goldGate.waitLeft .. "s left)") or "",
-                    tostring(goldGate.phase), flags,
-                    rollBlocked() and "paused" or "running", fmtInt(stats.MegaDice2Used)))
+                    tostring(goldGate.phase), goldGate.detail and goldGate.paused and (" - " .. goldGate.detail) or "",
+                    goldGate.goldActive and "active" or "not active",
+                    goldGate.diceConsumed and "yes (1)" or "no", x2,
+                    goldGate.paused and goldGate.waitLeft and (goldGate.waitLeft .. "s left") or "-",
+                    rollBlocked() and "paused" or "running", fmtInt(have.MLD2), fmtInt(stats.MegaDice2Used)))
             end)
-            task.wait(2)
+            task.wait(1)
         end
     end)
 
