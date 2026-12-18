@@ -17,123 +17,195 @@ local function startAntiAfk()
     local previous = genv.VyAntiAfk
     if type(previous) == "table" and type(previous.Stop) == "function" then pcall(previous.Stop) end
 
-    local session = { alive = true, conns = {}, method = "starting", trackerDisabled = false }
+    local UserInputService = game:GetService("UserInputService")
+    local RunService = game:GetService("RunService")
+    local session = { alive = true, conns = {}, restore = {} }
     local function keep(c)
         if c then session.conns[#session.conns + 1] = c end
         return c
     end
 
-    local function coreFolder()
+    local idleTrackFn = nil
+    local idleTrackScanned = false
+    local idleFocusFn = nil
+    local networkModule = nil
+
+    local function idleTrackingScript()
         local ps = LocalPlayer:FindFirstChild("PlayerScripts")
-        local scripts = ps and ps:FindFirstChild("Scripts")
-        return scripts and scripts:FindFirstChild("Core")
+        return ps and (ps:FindFirstChild("Idle Tracking", true) or ps:FindFirstChild("IdleTracking", true))
     end
 
-    local function disableGameScripts(core)
-        core = core or coreFolder()
-        if not core then return false end
-        local found = false
-        for _, name in ipairs({ "Idle Tracking", "Server Closing" }) do
-            local s = core:FindFirstChild(name)
-            if s then
-                if name == "Idle Tracking" then found = true end
-                pcall(function() if s.Enabled ~= false then s.Enabled = false end end)
-            end
-        end
-        session.trackerDisabled = found
-        return found
-    end
-
-    local function stopIdleTimer()
+    local function getNetwork()
+        if networkModule then return networkModule end
         pcall(function()
-            local lib = ReplicatedStorage:WaitForChild("Library", 10)
-            local client = lib and lib:WaitForChild("Client", 10)
-            local mod = client and client:WaitForChild("Network", 10)
-            if mod then require(mod).Fire("Idle Tracking: Stop Timer") end
+            local lib = ReplicatedStorage:FindFirstChild("Library")
+            local client = lib and lib:FindFirstChild("Client")
+            local mod = client and client:FindFirstChild("Network")
+            if mod then networkModule = require(mod) end
         end)
+        return networkModule
     end
 
-    local function onIdled()
-        if not session.alive or session.clicking then return end
-        session.clicking = true
+    local function FindIdleTrackingClosures()
+        if idleTrackScanned then return idleTrackFn, idleFocusFn end
+        local idleScript = idleTrackingScript()
+        if not idleScript then return nil, nil end
+        idleTrackScanned = true
+
+        if type(getgc) == "function" then
+            pcall(function()
+                for _, obj in ipairs(getgc(false)) do
+                    if type(obj) == "function" and (type(iscclosure) ~= "function" or not iscclosure(obj)) then
+                        local okE, env = pcall(getfenv, obj)
+                        if okE and env and env.script == idleScript then
+                            local name = type(debug) == "table" and type(debug.info) == "function" and debug.info(obj, "n") or ""
+                            if name == "track" then
+                                idleTrackFn = obj
+                            end
+                        end
+                    end
+                end
+            end)
+        end
+        if type(getconnections) == "function" then
+            pcall(function()
+                for _, c in ipairs(getconnections(UserInputService.WindowFocused)) do
+                    local fn = c and c.Function
+                    if type(fn) == "function" then
+                        local okE, env = pcall(getfenv, fn)
+                        if okE and env and env.script == idleScript then
+                            idleFocusFn = fn
+                            break
+                        end
+                    end
+                end
+            end)
+        end
+        return idleTrackFn, idleFocusFn
+    end
+
+    local function ResetPs99IdleTracking()
+        local trackFn, focusFn = FindIdleTrackingClosures()
+        local resetOk = false
+        if type(trackFn) == "function" then
+            local ok = pcall(trackFn, {
+                UserInputType = Enum.UserInputType.Keyboard,
+                UserInputState = Enum.UserInputState.Begin,
+            }, false)
+            if ok then resetOk = true end
+        end
+        if type(focusFn) == "function" then
+            pcall(focusFn)
+        end
+        if not resetOk and type(getconnections) == "function" and type(debug) == "table" and type(debug.setupvalue) == "function" then
+            pcall(function()
+                local idleScript = idleTrackingScript()
+                if not idleScript then return end
+                for _, c in ipairs(getconnections(RunService.RenderStepped)) do
+                    local fn = c and c.Function
+                    if type(fn) == "function" then
+                        local okE, env = pcall(getfenv, fn)
+                        if okE and env and env.script == idleScript then
+                            if type(debug.getupvalue(fn, 2)) == "number" then
+                                pcall(debug.setupvalue, fn, 2, 0)
+                            end
+                            if type(debug.getupvalue(fn, 4)) == "boolean" then
+                                pcall(debug.setupvalue, fn, 4, false)
+                            end
+                            break
+                        end
+                    end
+                end
+            end)
+        end
+        local network = getNetwork()
+        if network and network.Fire then
+            local inputVal = (math.random() < 0.5) and Enum.UserInputType.MouseButton1.Value or Enum.UserInputType.Keyboard.Value
+            pcall(network.Fire, "Idle Tracking: Stop Timer", inputVal)
+            pcall(network.Fire, "Idle Tracking: Focus Changed", true)
+        end
+    end
+
+    local function PulseAntiAfk()
         pcall(function()
             local cam = workspace.CurrentCamera
-            local cf = cam and cam.CFrame or CFrame.new()
-            VirtualUser:Button2Down(Vector2.new(0, 0), cf)
-            task.wait(1)
-            VirtualUser:Button2Up(Vector2.new(0, 0), cf)
+            VirtualUser:CaptureController()
+            VirtualUser:Button2Down(Vector2.new(0, 0), cam and cam.CFrame or CFrame.new())
+            task.wait(0.05)
+            VirtualUser:Button2Up(Vector2.new(0, 0), cam and cam.CFrame or CFrame.new())
         end)
-        session.clicking = false
+        pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new(0, 0))
+        end)
+        if not session.alive then return end
+        ResetPs99IdleTracking()
     end
 
-    local function blockIdled()
-        local disabled = 0
-        if type(getconnections) == "function" then
-            local ok, list = pcall(getconnections, LocalPlayer.Idled)
-            if ok and type(list) == "table" then
-                for _, c in pairs(list) do
-                    local isOurs = false
-                    pcall(function() isOurs = c.Function == onIdled end)
-                    if not isOurs then
-                        local okD = pcall(function() c:Disable() end)
-                        if okD then disabled = disabled + 1 end
+    local function disableIdleConnections()
+        if type(getconnections) ~= "function" then return end
+        pcall(function()
+            for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
+                if type(conn.Disable) == "function" then
+                    pcall(conn.Disable, conn)
+                    session.restore[#session.restore + 1] = conn
+                end
+            end
+            local idleScript = idleTrackingScript()
+            if idleScript then
+                for _, conn in ipairs(getconnections(UserInputService.WindowFocusReleased)) do
+                    local fn = conn and conn.Function
+                    if type(fn) == "function" then
+                        local okE, env = pcall(getfenv, fn)
+                        if okE and env and env.script == idleScript and type(conn.Disable) == "function" then
+                            pcall(conn.Disable, conn)
+                            session.restore[#session.restore + 1] = conn
+                        end
                     end
                 end
             end
-        end
-        if disabled > 0 then
-            session.method = "getconnections (" .. disabled .. " idle connection(s) disabled)"
-        elseif not session.fallback then
-            session.fallback = keep(LocalPlayer.Idled:Connect(onIdled))
-            session.method = "VirtualUser fallback"
-        end
-    end
-
-    local function watchCore(core)
-        if not core or session.watchedCore == core then return end
-        if session.coreConn then pcall(function() session.coreConn:Disconnect() end) end
-        session.watchedCore = core
-        session.coreConn = keep(core.ChildAdded:Connect(function(child)
-            if child.Name == "Idle Tracking" or child.Name == "Server Closing" then
-                task.defer(disableGameScripts, core)
-            end
-        end))
-    end
-
-    local function apply()
-        local core = coreFolder()
-        disableGameScripts(core)
-        watchCore(core)
-        blockIdled()
+        end)
     end
 
     session.Stop = function()
         session.alive = false
         for _, c in ipairs(session.conns) do pcall(function() c:Disconnect() end) end
         session.conns = {}
-        session.fallback, session.coreConn, session.watchedCore = nil, nil, nil
+        for _, conn in ipairs(session.restore) do
+            pcall(function()
+                if type(conn.Enable) == "function" then conn:Enable() end
+            end)
+        end
+        session.restore = {}
     end
     genv.VyAntiAfk = session
 
     task.spawn(function()
         pcall(function()
             local ps = LocalPlayer:WaitForChild("PlayerScripts", 30)
-            local scripts = ps and ps:WaitForChild("Scripts", 30)
-            if scripts then scripts:WaitForChild("Core", 30) end
+            local t0 = os.clock()
+            while session.alive and ps and not idleTrackingScript() and os.clock() - t0 < 30 do
+                task.wait(0.5)
+            end
         end)
         if not session.alive then return end
-        pcall(apply)
-        stopIdleTimer()
-        keep(LocalPlayer.CharacterAdded:Connect(function()
-            task.wait(2)
-            if session.alive then
-                pcall(apply)
-                stopIdleTimer()
-            end
+        disableIdleConnections()
+        keep(LocalPlayer.Idled:Connect(function()
+            if session.alive then PulseAntiAfk() end
         end))
+        local lastVirtualUserPulse = 0
+        local lastIdleTrackReset = 0
         while session.alive do
-            task.wait(15)
-            if session.alive then pcall(apply) end
+            local now = os.clock()
+            if (now - lastIdleTrackReset) >= 8 then
+                lastIdleTrackReset = now
+                pcall(ResetPs99IdleTracking)
+            end
+            if (now - lastVirtualUserPulse) >= 180 then
+                lastVirtualUserPulse = now
+                pcall(PulseAntiAfk)
+            end
+            task.wait(2)
         end
     end)
     return session
@@ -1072,7 +1144,7 @@ local function setupChristmasRngEvent()
             if type(summary) == "table" and tonumber(summary.Coins) then
                 stats.Coins = stats.Coins + tonumber(summary.Coins)
             end
-            return true
+            return true, summary
         end
         return false, (type(summary) == "string" and summary) or nil
     end
@@ -1927,7 +1999,7 @@ local function setupChristmasRngEvent()
         local types, second = raw:match("^([^|]*)|?([^|]*)")
         local gold = false
         for token in string.gmatch(types or "", "[^,]+") do
-            if token:match("^%s*(.-)%s*$") == "Gold" then
+            if token:match("^%s*(.-)%s*$") == "Grand" then
                 gold = true
                 break
             end
@@ -1984,10 +2056,91 @@ local function setupChristmasRngEvent()
             stats.Last = "Gold Bell: " .. text
         end
     end
+    local GOLD_BELL_KEY = "Grand"
+    local bellSrc = { nextLoad = 0, nextHud = 0, source = "none", rollsLeft = nil }
+    local function bellLibs()
+        if bellSrc.Bells and bellSrc.Tree then return bellSrc.Bells, bellSrc.Tree end
+        if os.clock() < bellSrc.nextLoad then return nil, nil end
+        bellSrc.nextLoad = os.clock() + 5
+        pcall(function()
+            local lib = ReplicatedStorage:FindFirstChild("Library")
+            local util = lib and lib:FindFirstChild("Util")
+            local client = lib and lib:FindFirstChild("Client")
+            local bellsMod = util and util:FindFirstChild("ChristmasRngBells")
+            local treeMod = util and util:FindFirstChild("ChristmasRngTree")
+            if bellsMod and treeMod then
+                bellSrc.Bells = require(bellsMod)
+                bellSrc.Tree = require(treeMod)
+            end
+            local front = client and client:FindFirstChild("RngEggFrontend")
+            local hudMod = front and front:FindFirstChild("Hud")
+            if hudMod and not bellSrc.Hud then bellSrc.Hud = require(hudMod) end
+        end)
+        return bellSrc.Bells, bellSrc.Tree
+    end
+    local function goldHudFrame()
+        local f = bellSrc.goldFrame
+        if f and f.Parent and f:IsDescendantOf(game) then return f end
+        bellSrc.goldFrame = nil
+        if os.clock() < bellSrc.nextHud then return nil end
+        bellSrc.nextHud = os.clock() + 2
+        bellLibs()
+        pcall(function()
+            local hud = bellSrc.Hud and bellSrc.Hud.Get()
+            local roll = hud and hud.Roll
+            local bells = roll and roll:FindFirstChild("XRBells")
+            if not bells then
+                local pg = LocalPlayer:FindFirstChild("PlayerGui")
+                bells = pg and pg:FindFirstChild("XRBells", true)
+            end
+            local gold = bells and bells:FindFirstChild(GOLD_BELL_KEY)
+            if gold and gold:FindFirstChild("Num") then bellSrc.goldFrame = gold end
+        end)
+        return bellSrc.goldFrame
+    end
+    local function goldDueFromModule()
+        local Bells, Tree = bellLibs()
+        if not (Bells and Tree) then return nil end
+        local ok, due, left = pcall(function()
+            local state = Bells.State(LocalPlayer)
+            local g = state and state[GOLD_BELL_KEY]
+            if type(g) ~= "table" or type(g.Count) ~= "number" or type(g.Interval) ~= "number" then return nil end
+            local perPress = tonumber(Tree.RollCount(LocalPlayer)) or 1
+            local rings = math.max(1, math.floor(g.Interval) - math.floor(g.Count))
+            return rings <= perPress, rings
+        end)
+        if not ok or due == nil then return nil end
+        return due, left
+    end
+    local function goldDueFromHud()
+        local frame = goldHudFrame()
+        local num = frame and frame:FindFirstChild("Num")
+        if not num then return nil end
+        local ok, due, left = pcall(function()
+            local digits = tostring(num.Text or ""):gsub("[^%d]", "")
+            return num.Visible == false, tonumber(digits)
+        end)
+        if not ok then return nil end
+        return due, left
+    end
     local function readGold()
-        local ok, raw = pcall(function() return LocalPlayer:GetAttribute("RngBellRang") end)
-        if not ok then return false, nil end
-        return parseBellRang(raw)
+        local due, left = goldDueFromHud()
+        if due ~= nil then
+            bellSrc.source = "HUD"
+        else
+            due, left = goldDueFromModule()
+            bellSrc.source = due ~= nil and "Bells module" or "none"
+        end
+        bellSrc.rollsLeft = (due == false) and left or nil
+        bellSrc.due = due == true
+        local _, Tree = bellLibs()
+        if Tree then
+            local okC, per = pcall(Tree.RollCount, LocalPlayer)
+            per = okC and tonumber(per) or nil
+            if per and per >= 1 then bellSrc.perPress = math.floor(per) end
+        end
+        if not due then return false, nil end
+        return true, "Gold@" .. tostring(bellSrc.source)
     end
     local function goldClock(sec)
         sec = math.max(0, math.floor(tonumber(sec) or 0))
@@ -2009,7 +2162,7 @@ local function setupChristmasRngEvent()
         if gold then
             goldGate.sawInactive = false
             goldGate.handledKey = key
-            goldNote("WaitingForCurrentBellToEnd", "Armed - a Gold Bell was already active when enabled; no dice used, waiting for it to end")
+            goldNote("WaitingForCurrentBellToEnd", "Armed - Gold Bell was already ready when enabled; no dice used, it will ring on a normal roll")
         else
             goldGate.sawInactive = true
             goldNote("WatchingForNewGoldBell", "Armed - watching for a new Gold Bell")
@@ -2031,11 +2184,65 @@ local function setupChristmasRngEvent()
         end
         return goldGate.sawInactive
     end
+    local GOLD_SETTLE = 2
+    local function goldNearBlocked()
+        if not (cfg.AutoUseMegaDice2 and goldGate.enabled) or goldGate.busy then
+            goldGate.near = false
+            return false
+        end
+        local left = bellSrc.due and 0 or bellSrc.rollsLeft
+        if not left then
+            goldGate.near = false
+            return false
+        end
+        local now = os.clock()
+        local per = math.max(1, bellSrc.perPress or 1)
+        local done = goldGate.rollsDone or 0
+        if left ~= goldGate.leftSeen then
+            local prev = goldGate.leftSeen
+            goldGate.leftSeen, goldGate.leftChangedAt = left, now
+            if prev and left < prev then
+                goldGate.reflected = math.min(done, (goldGate.reflected or done) + (prev - left) / per)
+            else
+                goldGate.reflected = done
+            end
+        end
+        local threads = math.max(1, tonumber(cfg.RollThreads) or 1)
+        local unseen = 0
+        if now - (goldGate.leftChangedAt or now) <= 3 then
+            unseen = math.max(0, done - (goldGate.reflected or done))
+        end
+        local estimate = left - per * (unseen + rollInFlight)
+        if estimate > per * (2 * threads + 2) then
+            goldGate.near = false
+            return false
+        end
+        goldGate.near = true
+        if rollInFlight > 0 then return true end
+        if not goldGate.lastRollNear then
+            if now - (goldGate.lastRollEnd or 0) < GOLD_SETTLE or now - (goldGate.leftChangedAt or 0) < GOLD_SETTLE then return true end
+            return false
+        end
+        local last = goldGate.nearRoll
+        if last and now - last.t < 3 and left == last.left then return true end
+        return false
+    end
     local function rollBlocked()
-        return (goldGate.paused and cfg.AutoUseMegaDice2 == true) or goldNewEventNow()
+        return (goldGate.paused and cfg.AutoUseMegaDice2 == true) or goldNewEventNow() or goldNearBlocked()
+    end
+    local function noteRollResult(nearLeft, rolled, summary)
+        goldGate.lastRollEnd = os.clock()
+        goldGate.lastRollNear = nearLeft and true or false
+        if not rolled then return end
+        goldGate.rollsDone = (goldGate.rollsDone or 0) + 1
+        if nearLeft then goldGate.nearRoll = { t = os.clock(), left = nearLeft } end
+        if type(summary) == "table" and type(summary.Bells) == "table" and table.find(summary.Bells, GOLD_BELL_KEY) then
+            goldGate.lastGoldRing = os.clock()
+        end
     end
     local function finishGold(key, state, note)
         goldGate.handledKey = key or goldGate.handledKey
+        goldGate.lastRollNear, goldGate.nearRoll = true, nil
         goldGate.sawInactive = false
         goldGate.paused = false
         goldGate.waitLeft = nil
@@ -2074,15 +2281,22 @@ local function setupChristmasRngEvent()
         goldGate.eventKey = key
         goldResetFlags()
         goldGate.paused = true
-        goldNote("PausingRolls", "New Gold Bell detected - normal rolling paused")
+        goldNote("PausingRolls", "Gold Bell is ready on the next roll (" .. tostring(bellSrc.source) .. ") - normal rolling paused")
         local t0 = os.clock()
         while rollInFlight > 0 and os.clock() - t0 < 10 do task.wait(0.05) end
         if not cfg.AutoUseMegaDice2 then
             finishGold(key, "ToggleDisabled", "Toggle turned off - cancelled, rolling released")
             return
         end
+        task.wait(0.75)
+        if not cfg.AutoUseMegaDice2 then
+            finishGold(key, "ToggleDisabled", "Toggle turned off - cancelled, rolling released")
+            return
+        end
         if not readGold() then
-            finishGold(key, "GoldBellEnded", "Gold Bell was used by a roll already in progress - no dice used, rolling released")
+            local rang = goldGate.lastGoldRing and os.clock() - goldGate.lastGoldRing < 5
+            finishGold(key, "GoldBellEnded", (rang and "A roll that was already sent rang the Gold Bell" or "Gold Bell is not ready on the next roll anymore")
+                .. " - no dice used, rolling released")
             return
         end
         local have = inventoryAmount(MEGA_DICE2_ID)
@@ -2117,7 +2331,7 @@ local function setupChristmasRngEvent()
                 return
             end
             if not readGold() then
-                finishGold(key, "GoldBellEnded", "Gold Bell ended during the wait - event handled, rolling released")
+                finishGold(key, "GoldBellEnded", "Gold Bell was used by another roll during the wait - rolling released")
                 return
             end
             local buffOn, buffLeft = chestBuffActive()
@@ -2174,7 +2388,7 @@ local function setupChristmasRngEvent()
         if not gold then
             goldGate.sawInactive = true
             if goldGate.state ~= "WatchingForNewGoldBell" then
-                goldNote("WatchingForNewGoldBell", "Gold Bell ended - watching for a new Gold Bell")
+                goldNote("WatchingForNewGoldBell", "Watching - Gold Bell not ready yet")
             end
             return
         end
@@ -2209,16 +2423,18 @@ local function setupChristmasRngEvent()
         task.spawn(function()
             while alive() do
                 if cfg.AutoRoll and idx <= cfg.RollThreads and inEvent() and not rollBlocked() then
+                    local nearLeft = goldGate.near and (bellSrc.due and 0 or bellSrc.rollsLeft)
                     rollInFlight = rollInFlight + 1
-                    local ok, success = pcall(doRoll)
+                    local ok, success, summary = pcall(doRoll)
                     rollInFlight = rollInFlight - 1
+                    noteRollResult(nearLeft, ok and success, summary)
                     if ok and success then
                         if cfg.RollDelay > 0 then task.wait(cfg.RollDelay) else task.wait() end
                     else
                         task.wait(0.15)
                     end
                 else
-                    task.wait(0.4)
+                    task.wait(goldGate.near and 0.1 or 0.4)
                 end
             end
         end)
@@ -2866,13 +3082,13 @@ local function setupChristmasRngEvent()
 
     local GOLD_STATE_TEXT = {
         Off = "Off", WatchingForNewGoldBell = "Watching for a new Gold Bell",
-        WaitingForCurrentBellToEnd = "Waiting for the current Gold Bell to end",
+        WaitingForCurrentBellToEnd = "Gold Bell was already ready - skipped this one",
         PausingRolls = "Pausing rolls", ConsumingMegaDice = "Using 1 Mega Lucky Dice II V3",
         WaitingForChestBuff = "Waiting for x2 Chest Luck", TimedOut = "Timed out",
         RollingWithFullBuffs = "Rolling: Gold Bell + Mega Dice II + x2 Chest Luck",
         RollingWithGoldBellAndMegaDice = "Rolling: Gold Bell + Mega Dice II (no x2)",
         RollingWithGoldBellOnly = "Rolling: Gold Bell only (no Mega Dice II)",
-        ToggleDisabled = "Toggle off - released", GoldBellEnded = "Gold Bell ended - released",
+        ToggleDisabled = "Toggle off - released", GoldBellEnded = "Gold Bell used - released",
         ConsumeFailed = "Dice not used - released", Error = "Error - released",
     }
     task.spawn(function()
@@ -2893,10 +3109,11 @@ local function setupChristmasRngEvent()
                     "Phase: %s\n%s%s\nGold Bell: %s | Dice used: %s | x2 Chest Luck: %s\nTimeout: %s | Rolling: %s | Mega II owned: %s (used %s)",
                     GOLD_STATE_TEXT[goldGate.state] or tostring(goldGate.state),
                     tostring(goldGate.phase), goldGate.detail and goldGate.paused and (" - " .. goldGate.detail) or "",
-                    goldGate.goldActive and "active" or "not active",
+                    readGold() and "READY (next roll)" or (bellSrc.rollsLeft and ("in " .. fmtInt(bellSrc.rollsLeft) .. " rolls") or "not ready") .. (bellSrc.source == "none" and " [no bell data]" or ""),
                     goldGate.diceConsumed and "yes (1)" or "no", x2,
                     goldGate.paused and goldGate.waitLeft and (goldGate.waitLeft .. "s left") or "-",
-                    rollBlocked() and "paused" or "running", fmtInt(have.MLD2), fmtInt(stats.MegaDice2Used)))
+                    (goldGate.paused or goldNewEventNow()) and "paused" or (goldGate.near and "1 at a time (Gold Bell close)" or "running"),
+                    fmtInt(have.MLD2), fmtInt(stats.MegaDice2Used)))
             end)
             task.wait(1)
         end
