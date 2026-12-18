@@ -921,7 +921,6 @@ local function setupChristmasRngEvent()
     local cfg = {
         AutoJoin = true,
         AutoRoll = false,
-        HideRolls = true,
         RollDelay = 0,
         RollThreads = 6,
 
@@ -1126,27 +1125,23 @@ local function setupChristmasRngEvent()
         return inEvent()
     end
 
+    local observeRollPayload = function() end
+    local ROLL_REMOTE = "EI_Step"
     local function doRoll()
-        if cfg.HideRolls == false then
-            local E = EggCmds()
-            if E and type(E.Roll) == "function" then
-                local ok, success, msg = pcall(E.Roll, EVENT_ID)
-                if ok and success then
-                    stats.Rolls = stats.Rolls + 1
-                    return true
-                end
-                return false, msg
-            end
-        end
-        local ok, success, summary = netInvoke("Rng_Roll_V3")
-        if ok and success then
+        local remote = netRemote(ROLL_REMOTE)
+        if not remote then return false, "missing remote " .. ROLL_REMOTE end
+        local res = table.pack(pcall(remote.InvokeServer, remote))
+        if not res[1] then return false, tostring(res[2]) end
+        for i = 2, res.n do pcall(observeRollPayload, res[i], ROLL_REMOTE) end
+        local success, data = res[2], res[4]
+        if success then
             stats.Rolls = stats.Rolls + 1
-            if type(summary) == "table" and tonumber(summary.Coins) then
-                stats.Coins = stats.Coins + tonumber(summary.Coins)
+            if type(data) == "table" and tonumber(data.Coins) then
+                stats.Coins = stats.Coins + tonumber(data.Coins)
             end
-            return true, summary
+            return true, data
         end
-        return false, (type(summary) == "string" and summary) or nil
+        return false, (type(res[3]) == "string" and res[3]) or (type(data) == "string" and data) or nil
     end
 
     local GROUPS = {
@@ -2123,13 +2118,192 @@ local function setupChristmasRngEvent()
         if not ok then return nil end
         return due, left
     end
-    local function readGold()
-        local due, left = goldDueFromHud()
-        if due ~= nil then
-            bellSrc.source = "HUD"
+    local rollFeed = {
+        presses = nil, count = nil, countP = nil, countAt = 0, step = 1, learned = nil,
+        waiting = {}, lastPayloadAt = 0, lastMiss = -math.huge, everSeen = false,
+        lastRingP = nil, source = nil, rings = 0, missWarned = false,
+        seen = setmetatable({}, { __mode = "k" }),
+    }
+    function rollFeed.find(value, depth)
+        if type(value) ~= "table" then return nil end
+        if type(value.BellState) == "table" or (type(value.Bells) == "table" and value.Presses ~= nil) then return value end
+        if depth >= 2 then return nil end
+        local n = 0
+        for _, child in pairs(value) do
+            n = n + 1
+            if n > 25 then break end
+            if type(child) == "table" then
+                local found = rollFeed.find(child, depth + 1)
+                if found then return found end
+            end
+        end
+        return nil
+    end
+    function rollFeed.rang(p)
+        if type(p.Bells) == "table" and table.find(p.Bells, GOLD_BELL_KEY) then return true end
+        if type(p.Results) == "table" then
+            for _, r in pairs(p.Results) do
+                if type(r) == "table" and type(r.Bells) == "table" and table.find(r.Bells, GOLD_BELL_KEY) then return true end
+            end
+        end
+        return false
+    end
+    function rollFeed.interval()
+        local Bells = bellLibs()
+        if Bells then
+            local ok, iv = pcall(function()
+                local st = Bells.State(LocalPlayer)
+                local g = st and st[GOLD_BELL_KEY]
+                return g and tonumber(g.Interval)
+            end)
+            if ok and iv and iv >= 1 then return math.floor(iv), "Bells module" end
+        end
+        if rollFeed.learned then return rollFeed.learned, "learned from the last Gold Bell" end
+        return nil
+    end
+    function rollFeed.start()
+        local entry = { startedAt = os.clock() }
+        rollFeed.waiting[#rollFeed.waiting + 1] = entry
+        return entry
+    end
+    function rollFeed.finish(entry, rolled)
+        if rolled then
+            entry.returnedAt = os.clock()
+            return
+        end
+        for i, e in ipairs(rollFeed.waiting) do
+            if e == entry then
+                table.remove(rollFeed.waiting, i)
+                break
+            end
+        end
+    end
+    function rollFeed.resolve(n)
+        for _ = 1, math.min(n, #rollFeed.waiting) do table.remove(rollFeed.waiting, 1) end
+    end
+    function rollFeed.reliable()
+        if not rollFeed.everSeen then return false end
+        local now = os.clock()
+        for _, e in ipairs(rollFeed.waiting) do
+            if e.returnedAt and now - e.returnedAt > 1.5 then
+                rollFeed.lastMiss = now
+                table.clear(rollFeed.waiting)
+                if not rollFeed.missWarned then
+                    rollFeed.missWarned = true
+                    print("[GOLD BELL]", "[Info] Some rolls returned no bell data - using the HUD bell bar for a while")
+                end
+                break
+            end
+        end
+        return now - rollFeed.lastMiss > 15
+    end
+    function rollFeed.view()
+        if not rollFeed.reliable() then return nil end
+        local c = rollFeed.count
+        local interval = rollFeed.interval()
+        if not (c and interval) then return nil end
+        local step = math.max(1, rollFeed.step or 1)
+        return {
+            count = c, interval = interval, step = step, left = interval - c,
+            due = c + step >= interval, ahead = #rollFeed.waiting,
+        }
+    end
+    function rollFeed.onRing(P, source)
+        rollFeed.rings = rollFeed.rings + 1
+        stats.GoldBellRings = (stats.GoldBellRings or 0) + 1
+        local tag = P and (" on press " .. fmtInt(P)) or ""
+        if not cfg.AutoUseMegaDice2 then return end
+        if goldGate.ringExpected then
+            local with = goldGate.ringExpected
+            goldGate.ringExpected = nil
+            goldNote("GoldBellRang", "Gold Bell rang" .. tag .. " with " .. with)
+        elseif goldGate.busy or goldGate.paused then
+            goldNote("GoldBellRang", "Gold Bell rang" .. tag .. " while Vy Hub had rolling paused - a roll from outside Vy Hub's Auto Roll used it")
         else
-            due, left = goldDueFromModule()
-            bellSrc.source = due ~= nil and "Bells module" or "none"
+            goldNote("GoldBellRang", "Gold Bell rang" .. tag .. " without the dice sequence (it was already ready when you enabled the toggle)")
+        end
+    end
+    observeRollPayload = function(value, source)
+        local p = rollFeed.find(value, 0)
+        if not p or rollFeed.seen[p] then return end
+        rollFeed.seen[p] = true
+        local P = tonumber(p.Presses)
+        local st = type(p.BellState) == "table" and p.BellState or nil
+        local c = st and tonumber(st[GOLD_BELL_KEY])
+        local now = os.clock()
+        local newest = true
+        if P then
+            if rollFeed.presses == nil then
+                rollFeed.presses = P
+                rollFeed.resolve(1)
+            elseif P > rollFeed.presses then
+                local gap = P - rollFeed.presses
+                if gap == 1 and c and rollFeed.count and c > rollFeed.count and c - rollFeed.count <= 50 then
+                    rollFeed.step = c - rollFeed.count
+                end
+                rollFeed.resolve(gap)
+                rollFeed.presses = P
+            elseif P == rollFeed.presses then
+                return
+            else
+                newest = false
+            end
+        else
+            rollFeed.resolve(1)
+        end
+        rollFeed.everSeen = true
+        rollFeed.lastPayloadAt = now
+        rollFeed.source = source
+        local rang = rollFeed.rang(p)
+        if newest and c then
+            if rang and rollFeed.count and P and rollFeed.countP and P - rollFeed.countP == 1 then
+                rollFeed.learned = rollFeed.count + math.max(1, rollFeed.step or 1)
+            end
+            rollFeed.count, rollFeed.countP, rollFeed.countAt = c, P, now
+        end
+        if goldGate.paused and goldGate.pausedAtP and P and P > goldGate.pausedAtP and rollInFlight == 0 and not goldGate.leakWarned then
+            goldGate.leakWarned = true
+            print("[GOLD BELL]", "[Warning] A roll happened while Vy Hub had rolling paused (press " .. fmtInt(P)
+                .. ") - turn off the game's own Auto Roll so the Gold Bell can be held")
+        end
+        if rang and (not P or not rollFeed.lastRingP or P > rollFeed.lastRingP) then
+            if P then rollFeed.lastRingP = P end
+            rollFeed.onRing(P, source)
+        end
+    end
+    task.spawn(function()
+        local t0 = os.clock()
+        while alive() and os.clock() - t0 < 300 do
+            local E = EggCmds()
+            local okC, conn = pcall(function()
+                if not (E and E.Rolled) then return nil end
+                return E.Rolled:Connect(function(...)
+                    local args = table.pack(...)
+                    for i = 1, args.n do pcall(observeRollPayload, args[i], "RngEggCmds.Rolled") end
+                end)
+            end)
+            if okC and conn then
+                track(conn)
+                return
+            end
+            task.wait(3)
+        end
+    end)
+
+    local function readGold()
+        local due, left
+        local fv = rollFeed.view()
+        if fv then
+            due, left = fv.due, fv.left
+            bellSrc.source = "roll response"
+        else
+            due, left = goldDueFromHud()
+            if due ~= nil then
+                bellSrc.source = "HUD"
+            else
+                due, left = goldDueFromModule()
+                bellSrc.source = due ~= nil and "Bells module" or "none"
+            end
         end
         bellSrc.rollsLeft = (due == false) and left or nil
         bellSrc.due = due == true
@@ -2190,6 +2364,15 @@ local function setupChristmasRngEvent()
             goldGate.near = false
             return false
         end
+        local fv = rollFeed.view()
+        if fv then
+            local ahead = fv.ahead
+            local wouldRing = fv.count + fv.step * ahead + fv.step >= fv.interval
+            goldGate.near = wouldRing
+            if not wouldRing then return false end
+            if goldGate.sawInactive then return true end
+            return ahead > 0
+        end
         local left = bellSrc.due and 0 or bellSrc.rollsLeft
         if not left then
             goldGate.near = false
@@ -2240,7 +2423,14 @@ local function setupChristmasRngEvent()
             goldGate.lastGoldRing = os.clock()
         end
     end
+    rollFeed.ringWith = {
+        RollingWithFullBuffs = "Mega Lucky Dice II V3 + x2 Chest Luck",
+        RollingWithGoldBellAndMegaDice = "Mega Lucky Dice II V3 (no x2 Chest Luck - timed out)",
+        RollingWithGoldBellOnly = "no Mega Lucky Dice II V3 (none owned)",
+    }
     local function finishGold(key, state, note)
+        goldGate.ringExpected = rollFeed.ringWith[state]
+        goldGate.pausedAtP = nil
         goldGate.handledKey = key or goldGate.handledKey
         goldGate.lastRollNear, goldGate.nearRoll = true, nil
         goldGate.sawInactive = false
@@ -2289,6 +2479,7 @@ local function setupChristmasRngEvent()
             return
         end
         task.wait(0.75)
+        goldGate.pausedAtP, goldGate.leakWarned = rollFeed.presses, false
         if not cfg.AutoUseMegaDice2 then
             finishGold(key, "ToggleDisabled", "Toggle turned off - cancelled, rolling released")
             return
@@ -2424,9 +2615,11 @@ local function setupChristmasRngEvent()
             while alive() do
                 if cfg.AutoRoll and idx <= cfg.RollThreads and inEvent() and not rollBlocked() then
                     local nearLeft = goldGate.near and (bellSrc.due and 0 or bellSrc.rollsLeft)
+                    local feedEntry = rollFeed.start()
                     rollInFlight = rollInFlight + 1
                     local ok, success, summary = pcall(doRoll)
                     rollInFlight = rollInFlight - 1
+                    rollFeed.finish(feedEntry, ok and success)
                     noteRollResult(nearLeft, ok and success, summary)
                     if ok and success then
                         if cfg.RollDelay > 0 then task.wait(cfg.RollDelay) else task.wait() end
@@ -2835,7 +3028,6 @@ local function setupChristmasRngEvent()
 
     local evRoll = section(subMain, "Rolling")
     toggle(evRoll, "Auto Roll", cfg.AutoRoll, function(v) cfg.AutoRoll = v end)
-    toggle(evRoll, "Hide Rolls Animation (No Pet Animation)", cfg.HideRolls, function(v) cfg.HideRolls = v end)
     evRoll:AddSlider({ Name = "Roll Delay (0 = max speed)", Min = 0, Max = 2, Default = cfg.RollDelay, Decimals = 0.01, Suffix = "s",
         Callback = function(v) cfg.RollDelay = tonumber(v) or 0 end })
     evRoll:AddSlider({ Name = "Parallel Rolls (Threads)", Min = 1, Max = MAX_ROLL_THREADS, Default = cfg.RollThreads, Decimals = 1,
@@ -3090,6 +3282,7 @@ local function setupChristmasRngEvent()
         RollingWithGoldBellOnly = "Rolling: Gold Bell only (no Mega Dice II)",
         ToggleDisabled = "Toggle off - released", GoldBellEnded = "Gold Bell used - released",
         ConsumeFailed = "Dice not used - released", Error = "Error - released",
+        GoldBellRang = "Gold Bell rang",
     }
     task.spawn(function()
         while alive() do
@@ -3109,7 +3302,7 @@ local function setupChristmasRngEvent()
                     "Phase: %s\n%s%s\nGold Bell: %s | Dice used: %s | x2 Chest Luck: %s\nTimeout: %s | Rolling: %s | Mega II owned: %s (used %s)",
                     GOLD_STATE_TEXT[goldGate.state] or tostring(goldGate.state),
                     tostring(goldGate.phase), goldGate.detail and goldGate.paused and (" - " .. goldGate.detail) or "",
-                    readGold() and "READY (next roll)" or (bellSrc.rollsLeft and ("in " .. fmtInt(bellSrc.rollsLeft) .. " rolls") or "not ready") .. (bellSrc.source == "none" and " [no bell data]" or ""),
+                    readGold() and "READY (next roll)" or (bellSrc.rollsLeft and ("in " .. fmtInt(bellSrc.rollsLeft) .. " rolls") or "not ready") .. (bellSrc.source == "none" and " [no bell data]" or (" [" .. tostring(bellSrc.source) .. "]")),
                     goldGate.diceConsumed and "yes (1)" or "no", x2,
                     goldGate.paused and goldGate.waitLeft and (goldGate.waitLeft .. "s left") or "-",
                     (goldGate.paused or goldNewEventNow()) and "paused" or (goldGate.near and "1 at a time (Gold Bell close)" or "running"),
@@ -3145,7 +3338,7 @@ local function setupChristmasRngEvent()
         Debug = {
             planDiceCraft = planDiceCraft, craftableNow = craftableNow, diceInventory = diceInventory,
             parseBellRang = parseBellRang, parseCountdown = parseCountdown, chestBuffActive = chestBuffActive,
-            goldGate = goldGate, rollBlocked = rollBlocked, diceCraft = diceCraft,
+            goldGate = goldGate, rollBlocked = rollBlocked, diceCraft = diceCraft, rollFeed = rollFeed,
             weatherRead = weather.Read, weatherResolve = weather.Resolve, weatherLabel = weather.LabelText,
         },
     }
