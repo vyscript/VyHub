@@ -4081,9 +4081,10 @@ local Library do
                 IsOpen = false,
                 IsMaximized = false,
                 IsSidebarCollapsed = false,
+                IsMobile = Library:IsMobileClient(),
                 SidebarCollapseEnabled = Data.SidebarCollapseEnabled ~= false and Data.sidebarcollapseenabled ~= false,
                 -- Mobile defaults (smaller widget) — overridable via Data.*
-                ExpandedSidebarWidth = Data.SidebarWidth or Data.sidebarwidth or (Library:IsMobileClient() and 170 or 240),
+                ExpandedSidebarWidth = Data.SidebarWidth or Data.sidebarwidth or (Library:IsMobileClient() and 252 or 240),
                 CollapsedSidebarWidth = Data.CollapsedSidebarWidth or Data.collapsedsidebarwidth or (Library:IsMobileClient() and 52 or 72),
                 SidebarGap = Data.SidebarGap or Data.sidebargap or (Library:IsMobileClient() and 8 or 12),
                 DefaultSidebarCollapsed = Data.DefaultSidebarCollapsed == true or Data.defaultsidebarcollapsed == true or Library:IsMobileClient(),
@@ -4118,7 +4119,7 @@ local Library do
             local PagesCardTop = 74
             local CompactTitle = tostring(BrandPrimary):sub(1, 1) .. (BrandSecondary and tostring(BrandSecondary):sub(1, 1) or "")
             local WindowControlCount = Window.SidebarCollapseEnabled and 4 or 3
-            local WindowControlsWidth = (WindowControlCount * 30) + ((WindowControlCount - 1) * 6)
+            local WindowControlsWidth = (WindowControlCount * 30) + ((WindowControlCount - 1) * 6) + (Library:IsMobileClient() and Window.SidebarCollapseEnabled and 24 or 0)
             local SubtitleRightInset = WindowControlsWidth + 68
             local ContentOffset = Window.ExpandedSidebarWidth + Window.SidebarGap
 
@@ -4126,10 +4127,10 @@ local Library do
             -- requiring the user to resize manually. Min size also smaller
             -- so user can shrink further if desired.
             local _isMobileWin = Library:IsMobileClient()
-            local _winW = _isMobileWin and 560 or 960
-            local _winH = _isMobileWin and 360 or 560
-            local _minW = _isMobileWin and 480 or 860
-            local _minH = _isMobileWin and 320 or 520
+            local _winW = _isMobileWin and 420 or 960
+            local _winH = _isMobileWin and 600 or 560
+            local _minW = _isMobileWin and 400 or 860
+            local _minH = _isMobileWin and 520 or 520
 
             local Items = { } do
                 Items["MainFrame"] = Instances:Create("Frame", {
@@ -4385,7 +4386,10 @@ local Library do
                     CanvasSize = UDim2.new(0, 0, 0, 0),
                     ScrollBarImageColor3 = Library.Theme["Accent"],
                     BorderColor3 = FromRGB(0, 0, 0),
-                    ScrollBarThickness = 0,
+                    ScrollingDirection = Enum.ScrollingDirection.Y,
+                    ScrollingEnabled = true,
+                    ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+                    ScrollBarThickness = Library:IsMobileClient() and 4 or 0,
                     Size = UDim2.new(1, -24, 1, -24),
                     BackgroundTransparency = 1,
                     Position = UDim2FromOffset(12, 12)
@@ -4423,6 +4427,24 @@ local Library do
                     ApplyStrokeMode = Enum.ApplyStrokeMode.Border
                 }):AddToTheme({Color = 'OutlineSoft'})
 
+                if _isMobileWin then
+                    local BackdropLeft = Window.CollapsedSidebarWidth + Window.SidebarGap
+                    Items["MobileNavBackdrop"] = Instances:Create("TextButton", {
+                        Parent = Items["MainFrame"].Instance,
+                        Name = "\0",
+                        Visible = false,
+                        Active = true,
+                        AutoButtonColor = false,
+                        Text = "",
+                        BackgroundColor3 = FromRGB(0, 0, 0),
+                        BackgroundTransparency = 0.52,
+                        BorderSizePixel = 0,
+                        Position = UDim2FromOffset(BackdropLeft, 58),
+                        Size = UDim2.new(1, -BackdropLeft, 1, -58),
+                        ZIndex = 50
+                    })
+                end
+
                 Items["WindowControls"] = Instances:Create("Frame", {
                     Parent = Items["ContentShell"].Instance,
                     Name = "\0",
@@ -4430,7 +4452,7 @@ local Library do
                     BorderColor3 = FromRGB(0, 0, 0),
                     AnchorPoint = Vector2New(1, 0),
                     Position = UDim2.new(1, -18, 0, 12),
-                    Size = UDim2FromOffset(WindowControlsWidth, 24),
+                    Size = UDim2FromOffset(WindowControlsWidth, Library:IsMobileClient() and 32 or 24),
                     BorderSizePixel = 0
                 })
 
@@ -4470,6 +4492,7 @@ local Library do
                 end
 
                 local function CreateWindowControl(IconName)
+                    local MobileSidebarControl = _isMobileWin and IconName == "chevrons-left"
                     local Button = Instances:Create("TextButton", {
                         Parent = Items["WindowControls"].Instance,
                         Name = "\0",
@@ -4480,7 +4503,7 @@ local Library do
                         AutoButtonColor = false,
                         BackgroundColor3 = Library.Theme["Element"],
                         BackgroundTransparency = 0.06,
-                        Size = UDim2FromOffset(30, 24),
+                        Size = UDim2FromOffset(MobileSidebarControl and 54 or 30, MobileSidebarControl and 30 or 24),
                         BorderColor3 = FromRGB(0, 0, 0),
                         BorderSizePixel = 0,
                         TextSize = 14
@@ -4511,6 +4534,27 @@ local Library do
                         Size = UDim2FromOffset(14, 14),
                         BorderSizePixel = 0
                     }):AddToTheme({ImageColor3 = 'Text'})
+
+                    if MobileSidebarControl then
+                        Icon.Instance.AnchorPoint = Vector2New(0, 0.5)
+                        Icon.Instance.Position = UDim2.new(0, 7, 0.5, 0)
+                        Icon.Instance.Size = UDim2FromOffset(13, 13)
+
+                        Items["SidebarToggleLabel"] = Instances:Create("TextLabel", {
+                            Parent = Button.Instance,
+                            Name = "\0",
+                            FontFace = Library.Font,
+                            TextColor3 = Library.Theme["Text"],
+                            Text = "Tabs",
+                            BackgroundTransparency = 1,
+                            BorderSizePixel = 0,
+                            Position = UDim2.new(0, 23, 0, 0),
+                            Size = UDim2.new(1, -26, 1, 0),
+                            TextSize = 13,
+                            TextXAlignment = Enum.TextXAlignment.Left,
+                            TextYAlignment = Enum.TextYAlignment.Center
+                        }):AddToTheme({TextColor3 = 'Text'})
+                    end
 
                     return Button, Icon
                 end
@@ -5071,13 +5115,45 @@ local Library do
                 end
             end
 
+            function Window:RefreshMobileNavigationLayer()
+                if not Window.IsMobile or not Items["MobileNavBackdrop"] then
+                    return
+                end
+
+                local Open = not Window.IsSidebarCollapsed
+                local TargetZIndex = Open and 51 or 1
+                local Sidebar = Items["Sidebar"].Instance
+                local Backdrop = Items["MobileNavBackdrop"].Instance
+
+                local function ApplyTreeZIndex(Root)
+                    if Root:IsA("GuiObject") then
+                        Root.ZIndex = TargetZIndex
+                    end
+
+                    for _, Descendant in next, Root:GetDescendants() do
+                        if Descendant:IsA("GuiObject") then
+                            Descendant.ZIndex = TargetZIndex
+                        end
+                    end
+                end
+
+                Backdrop.Visible = Open
+                Backdrop.ZIndex = 50
+                ApplyTreeZIndex(Sidebar)
+            end
+
             function Window:RefreshSidebarLayout(Animate)
                 local SidebarWidth = Window.IsSidebarCollapsed and Window.CollapsedSidebarWidth or Window.ExpandedSidebarWidth
-                local NewContentOffset = SidebarWidth + Window.SidebarGap
+                local MobileOverlay = Window.IsMobile and not Window.IsSidebarCollapsed
+                local NewContentOffset = MobileOverlay and (Window.CollapsedSidebarWidth + Window.SidebarGap) or (SidebarWidth + Window.SidebarGap)
                 local SidebarTweenInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
                 if Items["SidebarToggleIcon"] then
                     Items["SidebarToggleIcon"].Instance.Image = Library:ResolveIcon(Window.IsSidebarCollapsed and "chevrons-right" or "chevrons-left")
+                end
+
+                if Items["SidebarToggleLabel"] then
+                    Items["SidebarToggleLabel"].Instance.Text = Window.IsSidebarCollapsed and "Tabs" or "Close"
                 end
 
                 Window:RefreshSidebarHeaderLayout()
@@ -5111,6 +5187,8 @@ local Library do
                     Items["ContentShell"].Instance.Position = UDim2FromOffset(NewContentOffset, 0)
                     Items["ContentShell"].Instance.Size = UDim2.new(1, -NewContentOffset, 1, 0)
                 end
+
+                Window:RefreshMobileNavigationLayer()
             end
 
             function Window:SetSidebarCollapsed(Bool)
@@ -5258,7 +5336,13 @@ local Library do
                     Button:Tween(nil, {BackgroundTransparency = 0.06})
                 end)
 
-                Button:Connect("MouseButton1Down", Callback)
+                Button:Connect(Window.IsMobile and "Activated" or "MouseButton1Down", Callback)
+            end
+
+            if Items["MobileNavBackdrop"] then
+                Items["MobileNavBackdrop"]:Connect("Activated", function()
+                    Window:SetSidebarCollapsed(true)
+                end)
             end
 
             if Items["SidebarButton"] then
@@ -5307,15 +5391,17 @@ local Library do
         -- not in locals because SubTab.lua is another module of the bundle and needs
         -- the same numbers to position the rail/thumb.
         -- ══════════════════════════════════════════════════════════════════
+        local MobileNavigation = Library:IsMobileClient()
+
         Library.SubTabMetrics = {
-            Height      = 30,   -- height of each sub-tab button
-            Gap         = 3,    -- vertical gap between sub-tabs
-            PadTop      = 4,
-            PadBottom   = 6,
-            RailX       = 23,   -- aligned with the parent tab icon centre (16 + 16/2)
-            IndentLeft  = 34,   -- indent of the sub-tab buttons
-            ThumbWidth  = 3,    -- marcador deslizante: 1px mais grosso que o rail
-            ThumbHeight = 16
+            Height      = MobileNavigation and 64 or 30,
+            Gap         = MobileNavigation and 5 or 3,
+            PadTop      = MobileNavigation and 6 or 4,
+            PadBottom   = MobileNavigation and 8 or 6,
+            RailX       = MobileNavigation and 26 or 23,
+            IndentLeft  = MobileNavigation and 38 or 34,
+            ThumbWidth  = MobileNavigation and 4 or 3,
+            ThumbHeight = MobileNavigation and 22 or 16
         }
 
         Library.AccordionTweenInfo = TweenInfo.new(0.26, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
@@ -5448,7 +5534,7 @@ local Library do
                     Text = "",
                     AutoButtonColor = false,
                     BackgroundTransparency = 1,
-                    Size = UDim2.new(1, 0, 0, 42),
+                    Size = UDim2.new(1, 0, 0, Page.Window.IsMobile and 64 or 42),
                     BorderSizePixel = 0,
                     LayoutOrder = 1,
                     TextSize = 14
@@ -5517,15 +5603,18 @@ local Library do
                     TextColor3 = Library.Theme["TextMuted"],
                     TextTransparency = 0.22,
                     Text = Page.Name,
-                    Size = UDim2.new(0, 0, 0, 15),
+                    Size = Page.Window.IsMobile and UDim2.new(1, -76, 1, -10) or UDim2.new(0, 0, 0, 15),
                     AnchorPoint = Vector2New(0, 0.5),
                     BorderSizePixel = 0,
                     BackgroundTransparency = 1,
                     Position = UDim2.new(0, 44, 0.5, 0),
                     BorderColor3 = FromRGB(0, 0, 0),
-                    AutomaticSize = Enum.AutomaticSize.X,
-                    TextSize = 16,
-                    TextXAlignment = Enum.TextXAlignment.Left
+                    AutomaticSize = Page.Window.IsMobile and Enum.AutomaticSize.None or Enum.AutomaticSize.X,
+                    TextWrapped = Page.Window.IsMobile,
+                    TextTruncate = Page.Window.IsMobile and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None,
+                    TextSize = Page.Window.IsMobile and 18 or 16,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    TextYAlignment = Enum.TextYAlignment.Center
                 }):AddToTheme({TextColor3 = 'TextMuted'})
 
                 -- Chevron: only appears once the tab has sub-tabs. Rotates from 0° (closed)
@@ -5797,7 +5886,9 @@ local Library do
                 return Page
             end
 
-            Items["Inactive"]:Connect("MouseButton1Down", function()
+            Items["Inactive"]:Connect(Page.Window.IsMobile and "Activated" or "MouseButton1Down", function()
+                local MobileDrawerOpen = Page.Window.IsMobile and not Page.Window.IsSidebarCollapsed
+
                 if Page:HasSubTabs() and Page.Window.IsSidebarCollapsed then
                     Page.Window:ToggleFlyout(Page)
                     return
@@ -5808,10 +5899,17 @@ local Library do
                 if Page.Active or Page.ChildActive then
                     -- Already the active tab: do not collapse the accordion (the active pane
                     -- would be left with no indication at all in the sidebar).
+                    if MobileDrawerOpen and not Page:HasSubTabs() then
+                        Page.Window:SetSidebarCollapsed(true)
+                    end
                     return
                 end
 
                 Page.Window:ActivatePane(Page)
+
+                if MobileDrawerOpen and not Page:HasSubTabs() then
+                    Page.Window:SetSidebarCollapsed(true)
+                end
             end)
 
             Items["Inactive"]:Connect("MouseEnter", function()
@@ -5840,6 +5938,10 @@ local Library do
                 Page:RefreshVisualState(false)
                 Page:RefreshSubHolder(false)
             end)
+
+            if type(Page.Window.RefreshMobileNavigationLayer) == "function" then
+                Page.Window:RefreshMobileNavigationLayer()
+            end
 
             if not Page.Window.ActivePane then
                 Page.Window:ActivatePane(Page)
@@ -5941,15 +6043,17 @@ local Library do
                     TextColor3 = Library.Theme["TextMuted"],
                     TextTransparency = 0.3,
                     Text = SubTab.Name,
-                    Size = UDim2.new(1, -(TextOffset + 10), 0, 14),
+                    Size = SubTab.Window.IsMobile and UDim2.new(1, -(TextOffset + 10), 1, -10) or UDim2.new(1, -(TextOffset + 10), 0, 14),
                     AnchorPoint = Vector2New(0, 0.5),
                     BorderSizePixel = 0,
                     BackgroundTransparency = 1,
                     Position = UDim2.new(0, TextOffset, 0.5, 0),
                     BorderColor3 = FromRGB(0, 0, 0),
                     TextTruncate = Enum.TextTruncate.AtEnd,
-                    TextSize = 14,
-                    TextXAlignment = Enum.TextXAlignment.Left
+                    TextWrapped = SubTab.Window.IsMobile,
+                    TextSize = SubTab.Window.IsMobile and 16 or 14,
+                    TextXAlignment = Enum.TextXAlignment.Left,
+                    TextYAlignment = Enum.TextYAlignment.Center
                 }):AddToTheme({TextColor3 = 'TextMuted'})
 
                 Library:CreatePageBody(Items)
@@ -6020,14 +6124,16 @@ local Library do
                 return SubTab
             end
 
-            Items["Inactive"]:Connect("MouseButton1Down", function()
+            Items["Inactive"]:Connect(SubTab.Window.IsMobile and "Activated" or "MouseButton1Down", function()
                 SubTab.Window:CloseFlyout()
 
-                if SubTab.Active then
-                    return
+                if not SubTab.Active then
+                    SubTab.Window:ActivatePane(SubTab)
                 end
 
-                SubTab.Window:ActivatePane(SubTab)
+                if SubTab.Window.IsMobile and not SubTab.Window.IsSidebarCollapsed then
+                    SubTab.Window:SetSidebarCollapsed(true)
+                end
             end)
 
             Items["Inactive"]:Connect("MouseEnter", function()
@@ -6060,10 +6166,15 @@ local Library do
             if Parent.Items["Text"] then
                 Parent.Items["Text"].Instance.AutomaticSize = Enum.AutomaticSize.None
                 Parent.Items["Text"].Instance.TextTruncate = Enum.TextTruncate.AtEnd
-                Parent.Items["Text"].Instance.Size = UDim2.new(1, -76, 0, 15)
+                Parent.Items["Text"].Instance.Size = Parent.Window.IsMobile and UDim2.new(1, -76, 1, -10) or UDim2.new(1, -76, 0, 15)
+                Parent.Items["Text"].Instance.TextWrapped = Parent.Window.IsMobile
             end
 
             Parent:RefreshVisualState(false)
+
+            if type(SubTab.Window.RefreshMobileNavigationLayer) == "function" then
+                SubTab.Window:RefreshMobileNavigationLayer()
+            end
 
             -- If the parent was already the active pane but has no content of its
             -- own, the real content becomes this first sub-tab.
