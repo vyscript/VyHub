@@ -17,195 +17,123 @@ local function startAntiAfk()
     local previous = genv.VyAntiAfk
     if type(previous) == "table" and type(previous.Stop) == "function" then pcall(previous.Stop) end
 
-    local UserInputService = game:GetService("UserInputService")
-    local RunService = game:GetService("RunService")
-    local session = { alive = true, conns = {}, restore = {} }
+    local session = { alive = true, conns = {}, method = "starting", trackerDisabled = false }
     local function keep(c)
         if c then session.conns[#session.conns + 1] = c end
         return c
     end
 
-    local idleTrackFn = nil
-    local idleTrackScanned = false
-    local idleFocusFn = nil
-    local networkModule = nil
-
-    local function idleTrackingScript()
+    local function coreFolder()
         local ps = LocalPlayer:FindFirstChild("PlayerScripts")
-        return ps and (ps:FindFirstChild("Idle Tracking", true) or ps:FindFirstChild("IdleTracking", true))
+        local scripts = ps and ps:FindFirstChild("Scripts")
+        return scripts and scripts:FindFirstChild("Core")
     end
 
-    local function getNetwork()
-        if networkModule then return networkModule end
+    local function disableGameScripts(core)
+        core = core or coreFolder()
+        if not core then return false end
+        local found = false
+        for _, name in ipairs({ "Idle Tracking", "Server Closing" }) do
+            local s = core:FindFirstChild(name)
+            if s then
+                if name == "Idle Tracking" then found = true end
+                pcall(function() if s.Enabled ~= false then s.Enabled = false end end)
+            end
+        end
+        session.trackerDisabled = found
+        return found
+    end
+
+    local function stopIdleTimer()
         pcall(function()
-            local lib = ReplicatedStorage:FindFirstChild("Library")
-            local client = lib and lib:FindFirstChild("Client")
-            local mod = client and client:FindFirstChild("Network")
-            if mod then networkModule = require(mod) end
+            local lib = ReplicatedStorage:WaitForChild("Library", 10)
+            local client = lib and lib:WaitForChild("Client", 10)
+            local mod = client and client:WaitForChild("Network", 10)
+            if mod then require(mod).Fire("Idle Tracking: Stop Timer") end
         end)
-        return networkModule
     end
 
-    local function FindIdleTrackingClosures()
-        if idleTrackScanned then return idleTrackFn, idleFocusFn end
-        local idleScript = idleTrackingScript()
-        if not idleScript then return nil, nil end
-        idleTrackScanned = true
-
-        if type(getgc) == "function" then
-            pcall(function()
-                for _, obj in ipairs(getgc(false)) do
-                    if type(obj) == "function" and (type(iscclosure) ~= "function" or not iscclosure(obj)) then
-                        local okE, env = pcall(getfenv, obj)
-                        if okE and env and env.script == idleScript then
-                            local name = type(debug) == "table" and type(debug.info) == "function" and debug.info(obj, "n") or ""
-                            if name == "track" then
-                                idleTrackFn = obj
-                            end
-                        end
-                    end
-                end
-            end)
-        end
-        if type(getconnections) == "function" then
-            pcall(function()
-                for _, c in ipairs(getconnections(UserInputService.WindowFocused)) do
-                    local fn = c and c.Function
-                    if type(fn) == "function" then
-                        local okE, env = pcall(getfenv, fn)
-                        if okE and env and env.script == idleScript then
-                            idleFocusFn = fn
-                            break
-                        end
-                    end
-                end
-            end)
-        end
-        return idleTrackFn, idleFocusFn
-    end
-
-    local function ResetPs99IdleTracking()
-        local trackFn, focusFn = FindIdleTrackingClosures()
-        local resetOk = false
-        if type(trackFn) == "function" then
-            local ok = pcall(trackFn, {
-                UserInputType = Enum.UserInputType.Keyboard,
-                UserInputState = Enum.UserInputState.Begin,
-            }, false)
-            if ok then resetOk = true end
-        end
-        if type(focusFn) == "function" then
-            pcall(focusFn)
-        end
-        if not resetOk and type(getconnections) == "function" and type(debug) == "table" and type(debug.setupvalue) == "function" then
-            pcall(function()
-                local idleScript = idleTrackingScript()
-                if not idleScript then return end
-                for _, c in ipairs(getconnections(RunService.RenderStepped)) do
-                    local fn = c and c.Function
-                    if type(fn) == "function" then
-                        local okE, env = pcall(getfenv, fn)
-                        if okE and env and env.script == idleScript then
-                            if type(debug.getupvalue(fn, 2)) == "number" then
-                                pcall(debug.setupvalue, fn, 2, 0)
-                            end
-                            if type(debug.getupvalue(fn, 4)) == "boolean" then
-                                pcall(debug.setupvalue, fn, 4, false)
-                            end
-                            break
-                        end
-                    end
-                end
-            end)
-        end
-        local network = getNetwork()
-        if network and network.Fire then
-            local inputVal = (math.random() < 0.5) and Enum.UserInputType.MouseButton1.Value or Enum.UserInputType.Keyboard.Value
-            pcall(network.Fire, "Idle Tracking: Stop Timer", inputVal)
-            pcall(network.Fire, "Idle Tracking: Focus Changed", true)
-        end
-    end
-
-    local function PulseAntiAfk()
+    local function onIdled()
+        if not session.alive or session.clicking then return end
+        session.clicking = true
         pcall(function()
             local cam = workspace.CurrentCamera
-            VirtualUser:CaptureController()
-            VirtualUser:Button2Down(Vector2.new(0, 0), cam and cam.CFrame or CFrame.new())
-            task.wait(0.05)
-            VirtualUser:Button2Up(Vector2.new(0, 0), cam and cam.CFrame or CFrame.new())
+            local cf = cam and cam.CFrame or CFrame.new()
+            VirtualUser:Button2Down(Vector2.new(0, 0), cf)
+            task.wait(1)
+            VirtualUser:Button2Up(Vector2.new(0, 0), cf)
         end)
-        pcall(function()
-            VirtualUser:CaptureController()
-            VirtualUser:ClickButton2(Vector2.new(0, 0))
-        end)
-        if not session.alive then return end
-        ResetPs99IdleTracking()
+        session.clicking = false
     end
 
-    local function disableIdleConnections()
-        if type(getconnections) ~= "function" then return end
-        pcall(function()
-            for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
-                if type(conn.Disable) == "function" then
-                    pcall(conn.Disable, conn)
-                    session.restore[#session.restore + 1] = conn
-                end
-            end
-            local idleScript = idleTrackingScript()
-            if idleScript then
-                for _, conn in ipairs(getconnections(UserInputService.WindowFocusReleased)) do
-                    local fn = conn and conn.Function
-                    if type(fn) == "function" then
-                        local okE, env = pcall(getfenv, fn)
-                        if okE and env and env.script == idleScript and type(conn.Disable) == "function" then
-                            pcall(conn.Disable, conn)
-                            session.restore[#session.restore + 1] = conn
-                        end
+    local function blockIdled()
+        local disabled = 0
+        if type(getconnections) == "function" then
+            local ok, list = pcall(getconnections, LocalPlayer.Idled)
+            if ok and type(list) == "table" then
+                for _, c in pairs(list) do
+                    local isOurs = false
+                    pcall(function() isOurs = c.Function == onIdled end)
+                    if not isOurs then
+                        local okD = pcall(function() c:Disable() end)
+                        if okD then disabled = disabled + 1 end
                     end
                 end
             end
-        end)
+        end
+        if disabled > 0 then
+            session.method = "getconnections (" .. disabled .. " idle connection(s) disabled)"
+        elseif not session.fallback then
+            session.fallback = keep(LocalPlayer.Idled:Connect(onIdled))
+            session.method = "VirtualUser fallback"
+        end
+    end
+
+    local function watchCore(core)
+        if not core or session.watchedCore == core then return end
+        if session.coreConn then pcall(function() session.coreConn:Disconnect() end) end
+        session.watchedCore = core
+        session.coreConn = keep(core.ChildAdded:Connect(function(child)
+            if child.Name == "Idle Tracking" or child.Name == "Server Closing" then
+                task.defer(disableGameScripts, core)
+            end
+        end))
+    end
+
+    local function apply()
+        local core = coreFolder()
+        disableGameScripts(core)
+        watchCore(core)
+        blockIdled()
     end
 
     session.Stop = function()
         session.alive = false
         for _, c in ipairs(session.conns) do pcall(function() c:Disconnect() end) end
         session.conns = {}
-        for _, conn in ipairs(session.restore) do
-            pcall(function()
-                if type(conn.Enable) == "function" then conn:Enable() end
-            end)
-        end
-        session.restore = {}
+        session.fallback, session.coreConn, session.watchedCore = nil, nil, nil
     end
     genv.VyAntiAfk = session
 
     task.spawn(function()
         pcall(function()
             local ps = LocalPlayer:WaitForChild("PlayerScripts", 30)
-            local t0 = os.clock()
-            while session.alive and ps and not idleTrackingScript() and os.clock() - t0 < 30 do
-                task.wait(0.5)
-            end
+            local scripts = ps and ps:WaitForChild("Scripts", 30)
+            if scripts then scripts:WaitForChild("Core", 30) end
         end)
         if not session.alive then return end
-        disableIdleConnections()
-        keep(LocalPlayer.Idled:Connect(function()
-            if session.alive then PulseAntiAfk() end
-        end))
-        local lastVirtualUserPulse = 0
-        local lastIdleTrackReset = 0
-        while session.alive do
-            local now = os.clock()
-            if (now - lastIdleTrackReset) >= 8 then
-                lastIdleTrackReset = now
-                pcall(ResetPs99IdleTracking)
-            end
-            if (now - lastVirtualUserPulse) >= 180 then
-                lastVirtualUserPulse = now
-                pcall(PulseAntiAfk)
-            end
+        pcall(apply)
+        stopIdleTimer()
+        keep(LocalPlayer.CharacterAdded:Connect(function()
             task.wait(2)
+            if session.alive then
+                pcall(apply)
+                stopIdleTimer()
+            end
+        end))
+        while session.alive do
+            task.wait(15)
+            if session.alive then pcall(apply) end
         end
     end)
     return session
@@ -909,8 +837,6 @@ local keyTab = tab("Keys", "key")
 local wheelTab = tab("Wheels", "rotate-cw")
 UI.ControlTab = tab("Control", "settings")
 
-local farmShared = { tick = nil, owner = nil, range = nil }
-
 local function setupChristmasRngEvent()
     local RS = ReplicatedStorage
     local EVENT_ID = "ChristmasRng"
@@ -919,27 +845,30 @@ local function setupChristmasRngEvent()
     local POTION_MACHINE = "ChristmasRngPotions"
     local PET_MACHINE = "ChristmasRngPetMerchant"
     local MEGA_CHEST_ID = "Mega Rng Chest"
-    local xmas = {
-        SANTA_ZONE_POSITION = Vector3.new(-505.34405517578125, 76.29574584960938, 34716.65234375),
-        SANTA_Y_OFFSET = 3,
-        santa = { on = false, origin = nil, status = "Off" },
-        mover = { owner = nil },
-        megaMiss = 0,
-    }
-    function xmas.santaBack()
-        if xmas.santa.on then return CFrame.new(xmas.SANTA_ZONE_POSITION + Vector3.new(0, xmas.SANTA_Y_OFFSET, 0)) end
-        return nil
-    end
 
     local cfg = {
         AutoJoin = true,
         AutoRoll = false,
+        HideRolls = true,
         RollDelay = 0,
         RollThreads = 6,
 
         AutoUpgrades = false,
         UpgradeAll = false,
-        UpgradeGroups = { Speed = true, Luck = true, Auto = true, Workshop = false, Presents = false, Tree = false },
+        UpgradeGroups = { Speed = true, Luck = true, Auto = true },
+
+        AutoBuySledUpgrades = false,
+        SledUpgradePriority = {
+            "NightSledSpeed", "NightSledLaunch", "NightSledSeats",
+            "NightSledCoinGain", "NightSledXP", "NightSledRaidClock",
+            "NightSledRaidBoost", "NightSledRaidSanta", "NightSledRaidChest",
+        },
+        AutoBuyNextSled = false,
+        AutoPlayNightSled = false,
+        NightMode = "Selected Night",
+        SelectedNight = 301,
+        AutoEnterSled = false,
+        AutoUseSledBoost = false,
 
         AutoDice = false,
 
@@ -968,22 +897,15 @@ local function setupChristmasRngEvent()
         ConsumeTier = "Highest",
         SkipWeather = true,
 
-        AutoElf = false,
         AutoMega = false,
         AutoZone = { [2] = false, [3] = false, [4] = false, [5] = false },
         ReturnAfterVisit = true,
-
-        AutoSantaZone = false,
-        AutoHiddenPresents = false,
-        AutoHotCocoa = false,
-        AutoCookie = false,
-        AutoTree = false,
-        TreeActions = "",
     }
     local stats = {
         Rolls = 0, Coins = 0, Upgrades = 0, Sold = 0,
-        Crafted = 0, Drunk = 0, Elf = false, Mega = 0,
+        Crafted = 0, Drunk = 0, Mega = 0,
         DiceCrafted = 0, MegaDice2Used = 0,
+        SledUpgrades = 0, SledsBought = 0,
         Last = "Ready",
     }
 
@@ -1031,7 +953,6 @@ local function setupChristmasRngEvent()
     local function PetItemMod() return rmod("PetItem", "Library", "Items", "PetItem") end
     local function MerchantUtil() return rmod("MerchantU", "Library", "Util", "ChristmasRngMerchant") end
     local function Perks() return rmod("Perks", "Library", "Util", "ChristmasRngPerks") end
-    local function ElfUtil() return rmod("ElfU", "Library", "Util", "ChristmasRngElf") end
     local function EggCmds() return rmod("EggCmds", "Library", "Client", "RngEggCmds") end
     local function DirectoryMod() return rmod("Directory", "Library", "Directory") end
     local function FFlagsMod() return rmod("FFlags", "Library", "Universal", "FFlags") end
@@ -1102,8 +1023,7 @@ local function setupChristmasRngEvent()
 
     local visiting = false
     local function visit(inst, fn)
-        local waitStart = os.clock()
-        while visiting or (xmas.mover.owner and os.clock() - waitStart < 30) do task.wait(0.1) end
+        while visiting do task.wait(0.1) end
         local hrp = rootPart()
         local cf = pivotOf(inst)
         if not (hrp and cf) then return false end
@@ -1146,33 +1066,32 @@ local function setupChristmasRngEvent()
         return inEvent()
     end
 
-    local observeRollPayload = function() end
-    local ROLL_REMOTE = "QW_Tick"
     local function doRoll()
-        local remote = netRemote(ROLL_REMOTE)
-        if not remote then return false, "missing remote " .. ROLL_REMOTE end
-        local res = table.pack(pcall(remote.InvokeServer, remote))
-        if not res[1] then return false, tostring(res[2]) end
-        local data, msg
-        for i = 2, res.n do
-            local v = res[i]
-            pcall(observeRollPayload, v, ROLL_REMOTE)
-            if type(v) == "table" and data == nil then data = v end
-            if type(v) == "string" and msg == nil then msg = v end
+        if cfg.HideRolls == false then
+            local E = EggCmds()
+            if E and type(E.Roll) == "function" then
+                local ok, success, msg = pcall(E.Roll, EVENT_ID)
+                if ok and success then
+                    stats.Rolls = stats.Rolls + 1
+                    return true
+                end
+                return false, msg
+            end
         end
-        if res[2] == false or (res[2] == nil and data == nil and msg ~= nil) then
-            return false, msg
+        local ok, success, summary = netInvoke("QW_Tick")
+        if ok and success then
+            stats.Rolls = stats.Rolls + 1
+            if type(summary) == "table" and tonumber(summary.Coins) then
+                stats.Coins = stats.Coins + tonumber(summary.Coins)
+            end
+            return true
         end
-        stats.Rolls = stats.Rolls + 1
-        if type(data) == "table" and tonumber(data.Coins) then
-            stats.Coins = stats.Coins + tonumber(data.Coins)
-        end
-        return true, data
+        return false, (type(summary) == "string" and summary) or nil
     end
 
     local GROUPS = {
         { key = "Speed", label = "Roll Speed / Roll Count",
-          powers = { "RollSpeed", "AutoRollSpeed", "RollCount", "ExtraEggs", "ExtraRollChance" } },
+          powers = { "RollSpeed", "AutoRollSpeed", "RollCount", "ExtraEggs" } },
         { key = "Luck", label = "Luck / Huge, Titanic, Garg Chances",
           powers = { "Luck", "HugeGate", "HugeLuck", "SerialAdvantage", "ShinyChance", "TitanicGate", "GargGate", "EggFloor" } },
         { key = "Auto", label = "Auto Roll / Hide Rolls / Auto Dice",
@@ -1185,12 +1104,6 @@ local function setupChristmasRngEvent()
           powers = { "MerchantSlots", "MerchantRestock", "MerchantDiscount", "MerchantStock", "MerchantDouble" } },
         { key = "Stations", label = "Stations / Weather",
           powers = { "StationSlots", "StationRate", "StationSlotsZ2", "StationSlotsZ3", "StationSlotsZ4", "StationSlotsZ5", "WeatherBoost" } },
-        { key = "Workshop", label = "Workshop / Keys / Lucky Rooms",
-          powers = { "YardIngredients", "LuckyRooms", "KeyDrops" } },
-        { key = "Presents", label = "Mega Presents",
-          powers = { "PresentFill", "PresentRollPower", "PresentLoot" } },
-        { key = "Tree", label = "Christmas Tree / Ornaments",
-          powers = { "OrnamentDrops", "OrnamentLuckLength" } },
     }
     for _, g in ipairs(GROUPS) do
         g.set = {}
@@ -1280,25 +1193,20 @@ local function setupChristmasRngEvent()
             upgradeFast = false
             return
         end
-        local ok, success, msg = invokeCustom("EW_Allocate", node.NodeId)
-        local owned = false
-        local t0 = os.clock()
-        repeat
-            task.wait(0.25)
-            owned = owns(node.NodeId)
-        until owned or os.clock() - t0 > 3
-        if owned then
+        local TC = TreeCmds()
+        local ok, success, msg
+        if TC and type(TC.Unlock) == "function" then
+            ok, success, msg = pcall(TC.Unlock, node.NodeId)
+        else
+            ok, success, msg = invokeCustom("ChristmasRngTree_Buy", node.NodeId)
+        end
+        if ok and success == true then
             stats.Upgrades = stats.Upgrades + 1
             upgradeFast = true
             say("Unlocked: " .. tostring(node.DisplayName or node.NodeId) .. " (" .. shorten(price) .. ")")
         else
             upgradeFast = false
-            local why = (not ok and tostring(success))
-                or (type(msg) == "string" and msg)
-                or (type(success) == "string" and success)
-                or (success == false and "refused")
-                or "not owned 3s after EW_Allocate"
-            say("Upgrade failed: " .. tostring(node.DisplayName or node.NodeId) .. " - " .. why)
+            if type(msg) == "string" then say("Upgrade failed: " .. msg) end
             task.wait(3)
         end
     end
@@ -1355,8 +1263,7 @@ local function setupChristmasRngEvent()
     end
 
     local function visitMachine(name, fn)
-        local waitStart = os.clock()
-        while visiting or (xmas.mover.owner and os.clock() - waitStart < 30) do task.wait(0.1) end
+        while visiting do task.wait(0.1) end
         local start = rootPart()
         if not start then return false end
         visiting = true
@@ -1523,6 +1430,26 @@ local function setupChristmasRngEvent()
         return total
     end
 
+    local function gigaDiceInventory()
+        local S = SaveMod()
+        local data = S and S.Get and S.Get()
+        local inv = data and data.Inventory
+        local found = {}
+        if type(inv) ~= "table" then return found end
+        for _, category in pairs(inv) do
+            if type(category) == "table" then
+                for _, item in pairs(category) do
+                    if type(item) == "table" and type(item.id) == "string"
+                        and item.id:lower():find("giga", 1, true) then
+                        local id = item.id
+                        found[id] = (found[id] or 0) + (tonumber(item._am) or 1)
+                    end
+                end
+            end
+        end
+        return found
+    end
+
     local craftRunning = false
     local craftFast = false
     local function craftPassInner()
@@ -1636,42 +1563,6 @@ local function setupChristmasRngEvent()
         end
     end
 
-    local elfFound = false
-    local function elfPass()
-        if not inEvent() then return end
-        local E = ElfUtil()
-        if E and type(E.FoundToday) == "function" then
-            local ok, found = pcall(E.FoundToday, LocalPlayer)
-            if ok and found == true then
-                elfFound = true
-                stats.Elf = true
-                return
-            end
-        end
-        elfFound = false
-        stats.Elf = false
-        local ok, success, msg = invokeCustom("ChristmasRng_ElfFind")
-        if ok and success == true then
-            elfFound, stats.Elf = true, true
-            say("Elf found - Huge Plenty Fox unlocked for today!")
-            return
-        end
-        local things = workspace:FindFirstChild("__THINGS")
-        local elf = things and things:FindFirstChild("ChristmasRngElf")
-        if elf then
-            visit(elf, function()
-                local cd = elf:FindFirstChildWhichIsA("ClickDetector", true)
-                if cd and type(fireclickdetector) == "function" then pcall(fireclickdetector, cd) end
-                task.wait(0.3)
-                local ok2, success2 = invokeCustom("ChristmasRng_ElfFind")
-                if ok2 and success2 == true then elfFound, stats.Elf = true, true end
-            end)
-            if elfFound then say("Elf found - Huge Plenty Fox unlocked for today!") end
-        elseif type(msg) == "string" then
-            stats.Last = "Elf: " .. msg
-        end
-    end
-
     local function findMegaChest()
         local things = workspace:FindFirstChild("__THINGS")
         if not things then return nil end
@@ -1717,23 +1608,14 @@ local function setupChristmasRngEvent()
         return nextAt - workspace:GetServerTimeNow()
     end
     local function megaPass()
-        if not inEvent() or visiting or xmas.mover.owner then return end
+        if not inEvent() or visiting then return end
         local chest = findMegaChest()
         local left = megaWait()
         local hrp = rootPart()
         if not hrp then return end
         local available = chest ~= nil or (left ~= nil and left <= 0)
         if left and left > 0 then available = false end
-        xmas.megaChest = chest
-        if available then
-            xmas.megaMiss = 0
-        elseif megaUp and not (left and left > 0) then
-            xmas.megaMiss = xmas.megaMiss + 1
-            if xmas.megaMiss < 3 then return end
-        end
         if not available then
-            xmas.megaMiss = 0
-            xmas.megaBackIsSanta = false
             megaUp = false
             if activeChest == "mega" then activeChest = nil end
             if left and left > 0 then stats.Last = "Mega Chest in " .. math.ceil(left) .. "s" end
@@ -1752,10 +1634,7 @@ local function setupChristmasRngEvent()
         if not megaUp then
             activeChest = "mega"
             megaUp = true
-            local santaCF = xmas.santaBack()
-            megaBack = santaCF or hrp.CFrame
-            xmas.megaBackIsSanta = santaCF ~= nil
-            if santaCF then print("[Christmas RNG]", "Mega RNG Chest is up - leaving Santa's Zone, will return after it breaks") end
+            megaBack = hrp.CFrame
             stats.Mega = stats.Mega + 1
             say("Mega Chest is up - teleporting.")
         end
@@ -1824,7 +1703,7 @@ local function setupChristmasRngEvent()
     end
 
     local function zonePass()
-        if not inEvent() or visiting or megaUp or xmas.mover.owner then return end
+        if not inEvent() or visiting or megaUp then return end
         local hrp = rootPart()
         if not hrp then return end
         if activeChest == "mega" then return end
@@ -1840,7 +1719,6 @@ local function setupChristmasRngEvent()
             if zoneBack then
                 hrp.CFrame = zoneBack
                 zoneBack, zoneUp = nil, nil
-                xmas.zoneBackIsSanta = false
             end
             return
         end
@@ -1848,9 +1726,7 @@ local function setupChristmasRngEvent()
         if not cf then return end
         activeChest = "zone"
         if not zoneBack then
-            local santaCF = xmas.santaBack()
-            zoneBack = santaCF or hrp.CFrame
-            xmas.zoneBackIsSanta = santaCF ~= nil
+            zoneBack = hrp.CFrame
             say("Zone " .. zone.n .. " Luck Chest is up - teleporting.")
         end
         zoneUp = zone.n
@@ -1872,6 +1748,422 @@ local function setupChristmasRngEvent()
             end
         end)
     end
+
+
+    local sledAutomation = (function()
+    local SLED_UPGRADES = {
+        { Id = "NightSledSpeed",     Name = "Extra Power" },
+        { Id = "NightSledLaunch",    Name = "Starting Team" },
+        { Id = "NightSledSeats",     Name = "Team Power" },
+        { Id = "NightSledCoinGain",  Name = "More Ride Coins" },
+        { Id = "NightSledXP",        Name = "More Sled XP" },
+        { Id = "NightSledRaidClock", Name = "Reservoir Tank" },
+        { Id = "NightSledRaidBoost", Name = "Longer Boost" },
+        { Id = "NightSledRaidSanta", Name = "Snowman Smasher" },
+        { Id = "NightSledRaidChest", Name = "Bigger Chest" },
+    }
+    local SLED_UPGRADE_BY_ID = {}
+    local SLED_UPGRADE_BY_NAME = {}
+    for _, upgrade in ipairs(SLED_UPGRADES) do
+        SLED_UPGRADE_BY_ID[upgrade.Id] = upgrade
+        SLED_UPGRADE_BY_NAME[upgrade.Name] = upgrade.Id
+    end
+
+    local SLEDS = {
+        { Id = "Classic",     Name = "Classic",                  Level = 1,   Price = 0 },
+        { Id = "CandyCane",   Name = "Candy Cane Runner",        Level = 3,   Price = 5000 },
+        { Id = "Toboggan",    Name = "Toboggan",                 Level = 5,   Price = 50000 },
+        { Id = "Gingerbread", Name = "Gingerbread Cruiser",      Level = 10,  Price = 500000 },
+        { Id = "Present",     Name = "Present Box Racer",        Level = 15,  Price = 3000000 },
+        { Id = "Bobsled",     Name = "Alpine Sleigh",             Level = 22,  Price = 15000000 },
+        { Id = "Crystal",     Name = "Snowman Sled",              Level = 32,  Price = 75000000 },
+        { Id = "Coffin",      Name = "Elf Sleigh",                Level = 45,  Price = 300000000 },
+        { Id = "Rocket",      Name = "North Pole Express",        Level = 60,  Price = 1000000000 },
+        { Id = "Krampus",     Name = "Reindeer Sleigh",            Level = 75,  Price = 7500000000 },
+        { Id = "Firework",    Name = "Santa's Sleigh",             Level = 100, Price = 25000000000 },
+        { Id = "Aurora",      Name = "Royal Christmas Sleigh",     Level = 125, Price = 85000000000 },
+    }
+
+    local sledUpgradeBlockedUntil = {}
+    local sledUpgradeNextTry = 0
+    local sledBuyBlockedUntil = 0
+    local sledBuySkippedOwned = {}
+    local sledPurchasePending = false
+    local nextSledEnter = 0
+    local lastSledBoost = 0
+    local sledIdleSince = nil
+    local nightSelectorMissingNotified = false
+    local readSledLevel, nextSledToBuy
+
+    local function isInInstance(name)
+        local I = Instancing()
+        if not (I and type(I.IsInInstance) == "function") then return false end
+        local ok, value = pcall(I.IsInInstance, name)
+        return ok and value == true
+    end
+
+    local function sledCall(fn, ...)
+        if type(fn) ~= "function" then return false, "function unavailable" end
+        setIdentity(2)
+        local result = table.pack(pcall(fn, ...))
+        setIdentity(7)
+        return table.unpack(result, 1, result.n)
+    end
+
+    local function sledUpgradePass()
+        if not cfg.AutoBuySledUpgrades or not inEvent() or isInInstance("NightSled")
+            or sledPurchasePending then return end
+        if os.clock() < sledUpgradeNextTry then return end
+        if cfg.AutoBuyNextSled and nextSledToBuy and readSledLevel then
+            local _, nextSled = nextSledToBuy()
+            local currentLevel = readSledLevel()
+            if nextSled and currentLevel and currentLevel >= nextSled.Level
+                and balance() >= nextSled.Price then
+                sledPurchasePending = true
+                return
+            end
+        end
+
+        local remote = netRemote("EventUpgrades: Purchase")
+        if not (remote and remote:IsA("RemoteFunction")) then
+            stats.Last = "Sled upgrades: purchase remote unavailable"
+            sledUpgradeNextTry = os.clock() + 10
+            return
+        end
+
+        local seen = {}
+        for priority = 1, #SLED_UPGRADES do
+            local id = cfg.SledUpgradePriority[priority]
+            local upgrade = SLED_UPGRADE_BY_ID[id]
+            if upgrade and not seen[id] then
+                seen[id] = true
+                if (sledUpgradeBlockedUntil[id] or 0) <= os.clock() then
+                    local coinsBefore = balance()
+                    setIdentity(2)
+                    local ok, result, detail = pcall(remote.InvokeServer, remote, id)
+                    setIdentity(7)
+                    local coinsAfter = balance()
+                    if ok and result == nil and coinsAfter >= coinsBefore then
+                        task.wait(0.2)
+                        coinsAfter = balance()
+                    end
+
+                    local resultMessage = type(result) == "table"
+                        and (result.Message or result.message or result.Error or result.error or result.Reason or result.reason)
+                        or result
+                    local responseText = string.lower(tostring(detail or "") .. " " .. tostring(resultMessage or ""))
+                    local maxed = responseText:find("max", 1, true)
+                        or responseText:find("fully upgraded", 1, true)
+                    local insufficient = responseText:find("not enough", 1, true)
+                        or responseText:find("insufficient", 1, true)
+                    local rejected = result == false or insufficient
+                        or responseText:find("failed", 1, true)
+                        or responseText:find("cannot", 1, true)
+                    local accepted = ok and not rejected and not maxed and (result == true
+                        or (type(result) == "string" and result:lower():find("success", 1, true) ~= nil)
+                        or (type(result) == "table" and (result.Success == true or result.success == true))
+                        or coinsAfter < coinsBefore)
+
+                    if accepted then
+                        stats.SledUpgrades = (stats.SledUpgrades or 0) + 1
+                        stats.Last = "Sled upgrade: " .. upgrade.Name
+                        sledUpgradeNextTry = os.clock() + 1
+                        return
+                    elseif maxed then
+                        sledUpgradeBlockedUntil[id] = math.huge
+                    else
+                        sledUpgradeNextTry = os.clock() + (insufficient and 5 or 8)
+                        if detail and tostring(detail) ~= "" then
+                            stats.Last = "Sled upgrade: " .. tostring(detail)
+                        elseif resultMessage and tostring(resultMessage) ~= "" then
+                            stats.Last = "Sled upgrade: " .. tostring(resultMessage)
+                        end
+                        return
+                    end
+                end
+            end
+        end
+        sledUpgradeNextTry = os.clock() + 5
+    end
+
+    readSledLevel = function()
+        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if not pg then return nil end
+        local instances = pg:FindFirstChild("_INSTANCES")
+        local root = instances and instances:FindFirstChild("NightSledLevel")
+        root = root or pg
+        for _, obj in ipairs(root:GetDescendants()) do
+            if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                local textValue = tostring(obj.Text or "")
+                local level = textValue:match("Sled Level%s+(%d+)")
+                if level then return tonumber(level) end
+            end
+        end
+        return nil
+    end
+
+    local function sledOwnedInSave(sledId)
+        local S = SaveMod()
+        local data = S and S.Get and S.Get()
+        if type(data) ~= "table" then return false end
+        local visited = 0
+        local function scan(node, depth, sledContext)
+            if type(node) ~= "table" or depth > 8 then return false end
+            for key, value in pairs(node) do
+                visited = visited + 1
+                if visited > 6000 then return false end
+                local keyText = tostring(key)
+                local nextContext = sledContext or keyText:lower():find("sled", 1, true) ~= nil
+                if keyText == sledId then
+                    if value == true or (type(value) == "number" and value > 0) then return true end
+                    if type(value) == "table" then
+                        if value.Owned == true or value.owned == true
+                            or value.Purchased == true or value.purchased == true then
+                            return true
+                        end
+                    end
+                end
+                if nextContext and type(value) == "string" and value == sledId then return true end
+                if type(value) == "table" and scan(value, depth + 1, nextContext) then return true end
+            end
+            return false
+        end
+        return scan(data, 0, false)
+    end
+
+    nextSledToBuy = function()
+        for index = 2, #SLEDS do
+            local sled = SLEDS[index]
+            if not sledBuySkippedOwned[sled.Id] and not sledOwnedInSave(sled.Id) then
+                return index, sled
+            end
+        end
+        return nil, nil
+    end
+
+    local function sledBuyPass()
+        if not cfg.AutoBuyNextSled then
+            sledPurchasePending = false
+            return
+        end
+        if os.clock() < sledBuyBlockedUntil then return end
+
+        local _, sled = nextSledToBuy()
+        if not sled then
+            sledPurchasePending = false
+            return
+        end
+
+        local level = readSledLevel()
+        local coins = balance()
+        if not level or level < sled.Level or coins < sled.Price then
+            sledPurchasePending = false
+            return
+        end
+        sledPurchasePending = true
+        if isInInstance("NightSled") then return end
+        if not inEvent() then
+            if not enterEvent() then
+                sledPurchasePending = false
+                sledBuyBlockedUntil = os.clock() + 5
+            end
+            return
+        end
+
+        local coinsBefore = balance()
+        setIdentity(2)
+        local ok, result, detail = invokeCustom("NightSled_BuySled", sled.Id)
+        setIdentity(7)
+        local coinsAfter = balance()
+        if ok and result == nil and coinsAfter >= coinsBefore then
+            task.wait(0.2)
+            coinsAfter = balance()
+        end
+        local responseText = string.lower(tostring(detail or result or ""))
+        local alreadyOwned = responseText:find("already", 1, true)
+            or responseText:find("owned", 1, true)
+        local accepted = ok and (result == true or (type(result) == "string"
+            and result:lower():find("success", 1, true) ~= nil)
+            or (type(result) == "table" and (result.Success == true or result.success == true))
+            or coinsAfter < coinsBefore)
+        local rejected = (not ok) or result == false
+            or responseText:find("not enough", 1, true)
+            or responseText:find("level", 1, true)
+            or responseText:find("failed", 1, true)
+
+        if alreadyOwned then
+            sledBuySkippedOwned[sled.Id] = true
+            sledPurchasePending = false
+            return
+        end
+
+        if accepted and not rejected then
+            stats.SledsBought = (stats.SledsBought or 0) + 1
+            stats.Last = "Bought sled: " .. sled.Name
+            sledBuySkippedOwned[sled.Id] = true
+            sledPurchasePending = false
+            return
+        end
+
+        sledPurchasePending = false
+        sledBuyBlockedUntil = os.clock() + 8
+        if type(detail) == "string" and detail ~= "" then
+            stats.Last = "Sled purchase: " .. detail
+        elseif type(result) == "string" and result ~= "" then
+            stats.Last = "Sled purchase: " .. result
+        end
+    end
+
+    local function getNightSledSelector()
+        if type(genv.nightSled) == "function" then return genv.nightSled end
+        if type(rawget(_G, "nightSled")) == "function" then return rawget(_G, "nightSled") end
+        local ok, env = pcall(getfenv, 0)
+        if ok and type(env) == "table" and type(env.nightSled) == "function" then
+            return env.nightSled
+        end
+        return nil
+    end
+
+    local function nightSelectorPass()
+        if not cfg.AutoPlayNightSled or sledPurchasePending then return end
+        local selector = getNightSledSelector()
+        if not selector then
+            if not nightSelectorMissingNotified then
+                nightSelectorMissingNotified = true
+                stats.Last = "Night selection helper not found (nightSled function)"
+            end
+            return
+        end
+        nightSelectorMissingNotified = false
+
+        local selected = math.max(1, math.floor(tonumber(cfg.SelectedNight) or 1))
+        setIdentity(2)
+        local ok, err
+        if cfg.NightMode == "Max Night" then
+            ok, err = pcall(selector, math.huge)
+        elseif cfg.NightMode == "Menu Selection" then
+            ok, err = pcall(selector)
+        else
+            ok, err = pcall(selector, selected)
+        end
+        setIdentity(7)
+        if not ok then stats.Last = "Night selection error: " .. tostring(err) end
+    end
+
+    local function steerSled(raid, lane)
+        local Glide = rmod("SledGlide", "Library", "Client", "NightSledCmds", "Sleds", "SledGlide")
+        if not (Glide and type(Glide.Center) == "function") then return end
+        if not (debug and type(debug.getupvalues) == "function" and raid and type(raid.Active) == "function") then return end
+        local ok, upvalues = pcall(debug.getupvalues, raid.Active)
+        if not ok or type(upvalues) ~= "table" then return end
+        for _, value in pairs(upvalues) do
+            if type(value) == "table" and type(value.glide) == "table" then
+                pcall(function() value.glide.aim = Glide.Center(lane) end)
+            end
+        end
+    end
+
+    local function autoSledPass()
+        if not (cfg.AutoEnterSled or cfg.AutoUseSledBoost or cfg.AutoPlayNightSled) then return end
+        local Deck = rmod("SledDeck", "Library", "Client", "ChristmasRngCmds", "SledDeck")
+        local Night = rmod("NightSled", "Library", "Client", "NightSledCmds")
+        local Boss = rmod("BossGate", "Library", "Client", "ChristmasRngCmds", "BossGate")
+        if not Deck then return end
+
+        if isInInstance("NightSled") then
+            local raid
+            if Night and type(Night.Feature) == "function" then
+                local ok, value = sledCall(Night.Feature, "Raid")
+                if ok then raid = value end
+            end
+            if type(raid) == "table" and type(raid.Active) == "function" then
+                local okActive, active = sledCall(raid.Active)
+                if okActive and active == true then
+                    sledIdleSince = nil
+                    local okGate, gate = sledCall(raid.Next)
+                    if okGate and type(gate) == "table" then
+                        if cfg.AutoUseSledBoost and gate.BoostReady
+                            and os.clock() - lastSledBoost > 0.5 then
+                            lastSledBoost = os.clock()
+                            sledCall(raid.Boost)
+                        end
+                        if gate.Cheap and gate.Lane ~= gate.Cheap then
+                            steerSled(raid, gate.Cheap)
+                        end
+                    end
+                    return
+                end
+            end
+
+            local okIntent, intent = sledCall(Deck.Intent)
+            if okIntent and intent == "ride" then
+                sledIdleSince = sledIdleSince or os.clock()
+                if os.clock() - sledIdleSince > 45 then
+                    sledIdleSince = nil
+                    sledCall(Deck.Return)
+                end
+            end
+            return
+        end
+
+        sledIdleSince = nil
+        if not cfg.AutoEnterSled or sledPurchasePending or os.clock() < nextSledEnter then return end
+        if Deck.Holding then
+            local okHolding, holding = sledCall(Deck.Holding)
+            if okHolding and holding then return end
+        end
+        if not inEvent() then
+            nextSledEnter = os.clock() + 5
+            enterEvent()
+            return
+        end
+
+        local Tabs = rmod("TabController", "Library", "Client", "TabController")
+        if Tabs and type(Tabs.IsOpen) == "function" and type(Tabs.CloseTab) == "function" then
+            local okOpen, opened = sledCall(Tabs.IsOpen, "NightSledSummary")
+            if okOpen and opened then sledCall(Tabs.CloseTab) end
+        end
+
+        local character = LocalPlayer.Character
+        local root = character and character:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        if Boss and type(Boss.IsDark) == "function" then
+            local okDark, dark = sledCall(Boss.IsDark)
+            if okDark and dark then return end
+        end
+        local I = Instancing()
+        if I and type(I.DoesMeetRequirement) == "function" then
+            local okReq, allowed = sledCall(I.DoesMeetRequirement, "NightSled")
+            if not okReq or not allowed then return end
+        end
+
+        nextSledEnter = os.clock() + 2
+        local okEnter, entered = sledCall(Deck.Enter, "ride", root.CFrame)
+        if okEnter and entered then
+            nextSledEnter = os.clock() + 12
+        else
+            nextSledEnter = os.clock() + 1
+        end
+    end
+
+    return {
+        SLED_UPGRADES = SLED_UPGRADES,
+        SLED_UPGRADE_BY_ID = SLED_UPGRADE_BY_ID,
+        SLED_UPGRADE_BY_NAME = SLED_UPGRADE_BY_NAME,
+        SledUpgradePass = sledUpgradePass,
+        SledBuyPass = sledBuyPass,
+        AutoSledPass = autoSledPass,
+        NightSelectorPass = nightSelectorPass,
+        IsInInstance = isInInstance,
+        ReadSledLevel = readSledLevel,
+        NextSledToBuy = nextSledToBuy,
+        ResetNightSelectorNotice = function() nightSelectorMissingNotified = false end,
+        ResetEnterTimer = function() nextSledEnter = 0 end,
+        ResetUpgradeTimer = function() sledUpgradeNextTry = 0 end,
+        ResetBuyTimer = function() sledBuyBlockedUntil = 0 end,
+        CancelPending = function() sledPurchasePending = false end,
+    }
+    end)()
 
     local DICE_IDS = {
         LD = "Lucky Dice V3",
@@ -1940,7 +2232,6 @@ local function setupChristmasRngEvent()
         diceCraft.status = text
         if text ~= diceCraft.lastLog then
             diceCraft.lastLog = text
-            print("[AUTO DICE]", text)
         end
     end
     local function diceTarget()
@@ -2047,7 +2338,7 @@ local function setupChristmasRngEvent()
         local types, second = raw:match("^([^|]*)|?([^|]*)")
         local gold = false
         for token in string.gmatch(types or "", "[^,]+") do
-            if token:match("^%s*(.-)%s*$") == "Grand" then
+            if token:match("^%s*(.-)%s*$") == "Gold" then
                 gold = true
                 break
             end
@@ -2089,10 +2380,10 @@ local function setupChristmasRngEvent()
     end
 
     local goldGate = {
-        enabled = false, paused = false, busy = false, sawInactive = false, consumePending = false,
-        state = "Off", phase = "Off", detail = nil, lastLog = nil, eventKey = nil, handledKey = nil,
-        goldActive = false, diceCount = 0, diceConsumed = false, chestBroken = false,
-        buffActive = false, buffLeft = nil, waitLeft = nil,
+        paused = false, busy = false, handledKey = nil, consumePending = false,
+        state = "Off", phase = "Off", lastLog = nil,
+        goldActive = false, diceCount = 0, diceConsumed = false, chestBroken = false, buffActive = false,
+        armed = false, nextArmCheck = 0, waitLeft = nil,
     }
     local rollInFlight = 0
     local function goldNote(state, text)
@@ -2100,489 +2391,127 @@ local function setupChristmasRngEvent()
         goldGate.phase = text
         if text ~= goldGate.lastLog then
             goldGate.lastLog = text
-            print("[GOLD BELL]", "[" .. tostring(state) .. "] " .. tostring(text))
             stats.Last = "Gold Bell: " .. text
         end
     end
-    local GOLD_BELL_KEY = "Grand"
-    local bellSrc = { nextLoad = 0, nextHud = 0, source = "none", rollsLeft = nil }
-    local function bellLibs()
-        if bellSrc.Bells and bellSrc.Tree then return bellSrc.Bells, bellSrc.Tree end
-        if os.clock() < bellSrc.nextLoad then return nil, nil end
-        bellSrc.nextLoad = os.clock() + 5
-        pcall(function()
-            local lib = ReplicatedStorage:FindFirstChild("Library")
-            local util = lib and lib:FindFirstChild("Util")
-            local client = lib and lib:FindFirstChild("Client")
-            local bellsMod = util and util:FindFirstChild("ChristmasRngBells")
-            local treeMod = util and util:FindFirstChild("ChristmasRngTree")
-            if bellsMod and treeMod then
-                bellSrc.Bells = require(bellsMod)
-                bellSrc.Tree = require(treeMod)
-            end
-            local front = client and client:FindFirstChild("RngEggFrontend")
-            local hudMod = front and front:FindFirstChild("Hud")
-            if hudMod and not bellSrc.Hud then bellSrc.Hud = require(hudMod) end
-        end)
-        return bellSrc.Bells, bellSrc.Tree
-    end
-    local function goldHudFrame()
-        local f = bellSrc.goldFrame
-        if f and f.Parent and f:IsDescendantOf(game) then return f end
-        bellSrc.goldFrame = nil
-        if os.clock() < bellSrc.nextHud then return nil end
-        bellSrc.nextHud = os.clock() + 2
-        bellLibs()
-        pcall(function()
-            local hud = bellSrc.Hud and bellSrc.Hud.Get()
-            local roll = hud and hud.Roll
-            local bells = roll and roll:FindFirstChild("XRBells")
-            if not bells then
-                local pg = LocalPlayer:FindFirstChild("PlayerGui")
-                bells = pg and pg:FindFirstChild("XRBells", true)
-            end
-            local gold = bells and bells:FindFirstChild(GOLD_BELL_KEY)
-            if gold and gold:FindFirstChild("Num") then bellSrc.goldFrame = gold end
-        end)
-        return bellSrc.goldFrame
-    end
-    local function goldDueFromModule()
-        local Bells, Tree = bellLibs()
-        if not (Bells and Tree) then return nil end
-        local ok, due, left = pcall(function()
-            local state = Bells.State(LocalPlayer)
-            local g = state and state[GOLD_BELL_KEY]
-            if type(g) ~= "table" or type(g.Count) ~= "number" or type(g.Interval) ~= "number" then return nil end
-            local perPress = tonumber(Tree.RollCount(LocalPlayer)) or 1
-            local rings = math.max(1, math.floor(g.Interval) - math.floor(g.Count))
-            return rings <= perPress, rings
-        end)
-        if not ok or due == nil then return nil end
-        return due, left
-    end
-    local function goldDueFromHud()
-        local frame = goldHudFrame()
-        local num = frame and frame:FindFirstChild("Num")
-        if not num then return nil end
-        local ok, due, left = pcall(function()
-            local digits = tostring(num.Text or ""):gsub("[^%d]", "")
-            return num.Visible == false, tonumber(digits)
-        end)
-        if not ok then return nil end
-        return due, left
-    end
-    local rollFeed = {
-        presses = nil, count = nil, countP = nil, countAt = 0, step = 1, learned = nil,
-        waiting = {}, lastPayloadAt = 0, lastMiss = -math.huge, everSeen = false,
-        lastRingP = nil, source = nil, rings = 0, missWarned = false,
-        seen = setmetatable({}, { __mode = "k" }),
-    }
-    function rollFeed.find(value, depth)
-        if type(value) ~= "table" then return nil end
-        if type(value.BellState) == "table" or (type(value.Bells) == "table" and value.Presses ~= nil) then return value end
-        if depth >= 2 then return nil end
-        local n = 0
-        for _, child in pairs(value) do
-            n = n + 1
-            if n > 25 then break end
-            if type(child) == "table" then
-                local found = rollFeed.find(child, depth + 1)
-                if found then return found end
-            end
-        end
-        return nil
-    end
-    function rollFeed.rang(p)
-        if type(p.Bells) == "table" and table.find(p.Bells, GOLD_BELL_KEY) then return true end
-        if type(p.Results) == "table" then
-            for _, r in pairs(p.Results) do
-                if type(r) == "table" and type(r.Bells) == "table" and table.find(r.Bells, GOLD_BELL_KEY) then return true end
-            end
-        end
-        return false
-    end
-    function rollFeed.interval()
-        local Bells = bellLibs()
-        if Bells then
-            local ok, iv = pcall(function()
-                local st = Bells.State(LocalPlayer)
-                local g = st and st[GOLD_BELL_KEY]
-                return g and tonumber(g.Interval)
-            end)
-            if ok and iv and iv >= 1 then return math.floor(iv), "Bells module" end
-        end
-        if rollFeed.learned then return rollFeed.learned, "learned from the last Gold Bell" end
-        return nil
-    end
-    function rollFeed.start()
-        local entry = { startedAt = os.clock() }
-        rollFeed.waiting[#rollFeed.waiting + 1] = entry
-        return entry
-    end
-    function rollFeed.finish(entry, rolled)
-        if rolled then
-            entry.returnedAt = os.clock()
-            return
-        end
-        for i, e in ipairs(rollFeed.waiting) do
-            if e == entry then
-                table.remove(rollFeed.waiting, i)
-                break
-            end
-        end
-    end
-    function rollFeed.resolve(n)
-        for _ = 1, math.min(n, #rollFeed.waiting) do table.remove(rollFeed.waiting, 1) end
-    end
-    function rollFeed.reliable()
-        if not rollFeed.everSeen then return false end
-        local now = os.clock()
-        for _, e in ipairs(rollFeed.waiting) do
-            if e.returnedAt and now - e.returnedAt > 1.5 then
-                rollFeed.lastMiss = now
-                table.clear(rollFeed.waiting)
-                if not rollFeed.missWarned then
-                    rollFeed.missWarned = true
-                    print("[GOLD BELL]", "[Info] Some rolls returned no bell data - using the HUD bell bar for a while")
-                end
-                break
-            end
-        end
-        return now - rollFeed.lastMiss > 15
-    end
-    function rollFeed.view()
-        if not rollFeed.reliable() then return nil end
-        local c = rollFeed.count
-        local interval = rollFeed.interval()
-        if not (c and interval) then return nil end
-        local step = math.max(1, rollFeed.step or 1)
-        return {
-            count = c, interval = interval, step = step, left = interval - c,
-            due = c + step >= interval, ahead = #rollFeed.waiting,
-        }
-    end
-    function rollFeed.onRing(P, source)
-        rollFeed.rings = rollFeed.rings + 1
-        stats.GoldBellRings = (stats.GoldBellRings or 0) + 1
-        local tag = P and (" on press " .. fmtInt(P)) or ""
-        if not cfg.AutoUseMegaDice2 then return end
-        if goldGate.ringExpected then
-            local with = goldGate.ringExpected
-            goldGate.ringExpected = nil
-            goldNote("GoldBellRang", "Gold Bell rang" .. tag .. " with " .. with)
-        elseif goldGate.busy or goldGate.paused then
-            goldNote("GoldBellRang", "Gold Bell rang" .. tag .. " while Vy Hub had rolling paused - a roll from outside Vy Hub's Auto Roll used it")
-        else
-            goldNote("GoldBellRang", "Gold Bell rang" .. tag .. " without the dice sequence (it was already ready when you enabled the toggle)")
-        end
-    end
-    observeRollPayload = function(value, source)
-        local p = rollFeed.find(value, 0)
-        if not p or rollFeed.seen[p] then return end
-        rollFeed.seen[p] = true
-        local P = tonumber(p.Presses)
-        local st = type(p.BellState) == "table" and p.BellState or nil
-        local c = st and tonumber(st[GOLD_BELL_KEY])
-        local now = os.clock()
-        local newest = true
-        if P then
-            if rollFeed.presses == nil then
-                rollFeed.presses = P
-                rollFeed.resolve(1)
-            elseif P > rollFeed.presses then
-                local gap = P - rollFeed.presses
-                if gap == 1 and c and rollFeed.count and c > rollFeed.count and c - rollFeed.count <= 50 then
-                    rollFeed.step = c - rollFeed.count
-                end
-                rollFeed.resolve(gap)
-                rollFeed.presses = P
-            elseif P == rollFeed.presses then
-                return
-            else
-                newest = false
-            end
-        else
-            rollFeed.resolve(1)
-        end
-        rollFeed.everSeen = true
-        rollFeed.lastPayloadAt = now
-        rollFeed.source = source
-        local rang = rollFeed.rang(p)
-        if newest and c then
-            if rang and rollFeed.count and P and rollFeed.countP and P - rollFeed.countP == 1 then
-                rollFeed.learned = rollFeed.count + math.max(1, rollFeed.step or 1)
-            end
-            rollFeed.count, rollFeed.countP, rollFeed.countAt = c, P, now
-        end
-        if goldGate.paused and goldGate.pausedAtP and P and P > goldGate.pausedAtP and rollInFlight == 0 and not goldGate.leakWarned then
-            goldGate.leakWarned = true
-            print("[GOLD BELL]", "[Warning] A roll happened while Vy Hub had rolling paused (press " .. fmtInt(P)
-                .. ") - turn off the game's own Auto Roll so the Gold Bell can be held")
-        end
-        if rang and (not P or not rollFeed.lastRingP or P > rollFeed.lastRingP) then
-            if P then rollFeed.lastRingP = P end
-            rollFeed.onRing(P, source)
-        end
-    end
-    task.spawn(function()
-        local t0 = os.clock()
-        while alive() and os.clock() - t0 < 300 do
-            local E = EggCmds()
-            local okC, conn = pcall(function()
-                if not (E and E.Rolled) then return nil end
-                return E.Rolled:Connect(function(...)
-                    local args = table.pack(...)
-                    for i = 1, args.n do pcall(observeRollPayload, args[i], "RngEggCmds.Rolled") end
-                end)
-            end)
-            if okC and conn then
-                track(conn)
-                return
-            end
-            task.wait(3)
-        end
-    end)
-
     local function readGold()
-        local due, left
-        local fv = rollFeed.view()
-        if fv then
-            due, left = fv.due, fv.left
-            bellSrc.source = "roll response"
-        else
-            due, left = goldDueFromHud()
-            if due ~= nil then
-                bellSrc.source = "HUD"
-            else
-                due, left = goldDueFromModule()
-                bellSrc.source = due ~= nil and "Bells module" or "none"
-            end
-        end
-        bellSrc.rollsLeft = (due == false) and left or nil
-        bellSrc.due = due == true
-        local _, Tree = bellLibs()
-        if Tree then
-            local okC, per = pcall(Tree.RollCount, LocalPlayer)
-            per = okC and tonumber(per) or nil
-            if per and per >= 1 then bellSrc.perPress = math.floor(per) end
-        end
-        if not due then return false, nil end
-        return true, "Gold@" .. tostring(bellSrc.source)
+        local ok, raw = pcall(function() return LocalPlayer:GetAttribute("RngBellRang") end)
+        if not ok then return false, nil end
+        return parseBellRang(raw)
     end
-    local function goldClock(sec)
-        sec = math.max(0, math.floor(tonumber(sec) or 0))
-        return string.format("%d:%02d", math.floor(sec / 60), sec % 60)
+    local function goldPendingNow()
+        if not cfg.AutoUseMegaDice2 then return false end
+        local gold, key = readGold()
+        return gold and key ~= goldGate.handledKey
+    end
+    local function rollBlocked()
+        return goldGate.paused or (goldGate.armed and goldPendingNow())
     end
     local function goldTimeout()
         return math.max(30, math.min(600, tonumber(cfg.GoldWaitTimeout) or 180))
     end
-    local function goldResetFlags()
-        goldGate.diceConsumed, goldGate.chestBroken, goldGate.buffActive = false, false, false
-        goldGate.buffLeft, goldGate.waitLeft, goldGate.detail = nil, nil, nil
+    local function goldFeasible()
+        if chestBuffActive() then return true end
+        if not cfg.AutoMega then return false, "Auto Break Mega Chest is OFF" end
+        if not inEvent() then return false, "not inside Christmas RNG" end
+        if findMegaChest() then return true end
+        local left = megaWait()
+        if left == nil then return false, "Mega Chest timer not found" end
+        if left <= 0 then return true end
+        if left + 30 <= goldTimeout() then return true end
+        return false, "next Mega Chest in " .. math.ceil(left) .. "s (over the " .. goldTimeout() .. "s wait limit)"
     end
-    local function goldArm()
-        goldGate.enabled = true
-        goldGate.paused = false
-        goldResetFlags()
-        local gold, key = readGold()
-        goldGate.goldActive = gold
-        if gold then
-            goldGate.sawInactive = false
-            goldGate.handledKey = key
-            goldNote("WaitingForCurrentBellToEnd", "Armed - Gold Bell was already ready when enabled; no dice used, it will ring on a normal roll")
-        else
-            goldGate.sawInactive = true
-            goldNote("WatchingForNewGoldBell", "Armed - watching for a new Gold Bell")
-        end
-    end
-    local function goldDisarm()
-        goldGate.enabled = false
-        goldGate.paused = false
-        goldGate.sawInactive = false
-        goldResetFlags()
-        goldNote("Off", "Off")
-    end
-    local function goldNewEventNow()
-        if not (cfg.AutoUseMegaDice2 and goldGate.enabled) then return false end
-        local gold = readGold()
-        if not gold then
-            goldGate.sawInactive = true
-            return false
-        end
-        return goldGate.sawInactive
-    end
-    local GOLD_SETTLE = 2
-    local function goldNearBlocked()
-        if not (cfg.AutoUseMegaDice2 and goldGate.enabled) or goldGate.busy then
-            goldGate.near = false
-            return false
-        end
-        local fv = rollFeed.view()
-        if fv then
-            local ahead = fv.ahead
-            local wouldRing = fv.count + fv.step * ahead + fv.step >= fv.interval
-            goldGate.near = wouldRing
-            if not wouldRing then return false end
-            if goldGate.sawInactive then return true end
-            return ahead > 0
-        end
-        local left = bellSrc.due and 0 or bellSrc.rollsLeft
-        if not left then
-            goldGate.near = false
-            return false
-        end
-        local now = os.clock()
-        local per = math.max(1, bellSrc.perPress or 1)
-        local done = goldGate.rollsDone or 0
-        if left ~= goldGate.leftSeen then
-            local prev = goldGate.leftSeen
-            goldGate.leftSeen, goldGate.leftChangedAt = left, now
-            if prev and left < prev then
-                goldGate.reflected = math.min(done, (goldGate.reflected or done) + (prev - left) / per)
-            else
-                goldGate.reflected = done
-            end
-        end
-        local threads = math.max(1, tonumber(cfg.RollThreads) or 1)
-        local unseen = 0
-        if now - (goldGate.leftChangedAt or now) <= 3 then
-            unseen = math.max(0, done - (goldGate.reflected or done))
-        end
-        local estimate = left - per * (unseen + rollInFlight)
-        if estimate > per * (2 * threads + 2) then
-            goldGate.near = false
-            return false
-        end
-        goldGate.near = true
-        if rollInFlight > 0 then return true end
-        if not goldGate.lastRollNear then
-            if now - (goldGate.lastRollEnd or 0) < GOLD_SETTLE or now - (goldGate.leftChangedAt or 0) < GOLD_SETTLE then return true end
-            return false
-        end
-        local last = goldGate.nearRoll
-        if last and now - last.t < 3 and left == last.left then return true end
-        return false
-    end
-    local function rollBlocked()
-        return (goldGate.paused and cfg.AutoUseMegaDice2 == true) or goldNewEventNow() or goldNearBlocked()
-    end
-    local function noteRollResult(nearLeft, rolled, summary)
-        goldGate.lastRollEnd = os.clock()
-        goldGate.lastRollNear = nearLeft and true or false
-        if not rolled then return end
-        goldGate.rollsDone = (goldGate.rollsDone or 0) + 1
-        if nearLeft then goldGate.nearRoll = { t = os.clock(), left = nearLeft } end
-        if type(summary) == "table" and type(summary.Bells) == "table" and table.find(summary.Bells, GOLD_BELL_KEY) then
-            goldGate.lastGoldRing = os.clock()
-        end
-    end
-    rollFeed.ringWith = {
-        RollingWithFullBuffs = "Mega Lucky Dice II V3 + x2 Chest Luck",
-        RollingWithGoldBellAndMegaDice = "Mega Lucky Dice II V3 (no x2 Chest Luck - timed out)",
-        RollingWithGoldBellOnly = "no Mega Lucky Dice II V3 (none owned)",
-    }
     local function finishGold(key, state, note)
-        goldGate.ringExpected = rollFeed.ringWith[state]
-        goldGate.pausedAtP = nil
-        goldGate.handledKey = key or goldGate.handledKey
-        goldGate.lastRollNear, goldGate.nearRoll = true, nil
-        goldGate.sawInactive = false
+        if key then goldGate.handledKey = key end
         goldGate.paused = false
-        goldGate.waitLeft = nil
         goldNote(state, note)
     end
 
-    local GOLD_CONSUME_REMOTE = "WJ_ApplyBulk"
-    local GOLD_CONSUME_FALLBACK = "LuckyDice_ConsumeMega_V3"
-    local function consumeMegaDice2(before)
+    local GOLD_CONSUME_REMOTES = { "WJ_ApplyBulk", "LuckyDice_ConsumeMega_V3" }
+    local function consumeMegaDice2()
         if goldGate.consumePending then return false, "a consume request is already pending" end
-        local name, remote = GOLD_CONSUME_REMOTE, netRemote(GOLD_CONSUME_REMOTE)
-        if not remote then name, remote = GOLD_CONSUME_FALLBACK, netRemote(GOLD_CONSUME_FALLBACK) end
-        if not remote then return false, "no Mega Lucky Dice consume remote found" end
         goldGate.consumePending = true
-        local done, ok, res = false, nil, nil
-        task.spawn(function()
-            ok, res = pcall(remote.InvokeServer, remote, MEGA_DICE2_ID, 1)
-            done = true
+        local before = inventoryAmount(MEGA_DICE2_ID)
+        if before < 1 then
             goldGate.consumePending = false
-        end)
-        local after, t0, answeredAt = before, os.clock(), nil
-        repeat
-            task.wait(0.25)
-            after = inventoryAmount(MEGA_DICE2_ID)
-            if done and not answeredAt then answeredAt = os.clock() end
-        until after < before or (answeredAt and os.clock() - answeredAt > 3) or os.clock() - t0 > 8
-        if after == before - 1 then return true, name end
-        if after < before then return true, name .. " (inventory dropped by " .. fmtInt(before - after) .. ")" end
-        if not done then return false, name .. " did not answer in 8s" end
-        if not ok then return false, name .. " error: " .. tostring(res) end
-        if res == false then return false, name .. " refused" end
-        return false, name .. " answered but the inventory did not change"
+            return false, "no Mega Lucky Dice II in inventory"
+        end
+        local tried = {}
+        for _, name in ipairs(GOLD_CONSUME_REMOTES) do
+            local remote = netRemote(name)
+            if remote then
+                tried[#tried + 1] = name
+                local ok, res = pcall(remote.InvokeServer, remote, MEGA_DICE2_ID, 1)
+                local after, t0 = before, os.clock()
+                repeat
+                    task.wait(0.25)
+                    after = inventoryAmount(MEGA_DICE2_ID)
+                until after < before or os.clock() - t0 > 5
+                if after < before then
+                    goldGate.consumePending = false
+                    return true, name
+                end
+                if ok and res ~= false then
+                    goldGate.consumePending = false
+                    return false, name .. " answered but the inventory did not change - not retried"
+                end
+            end
+        end
+        goldGate.consumePending = false
+        if #tried == 0 then return false, "no Mega Lucky Dice consume remote found" end
+        return false, "refused by " .. table.concat(tried, ", ")
     end
 
     local function runGoldSequence(key)
-        goldGate.eventKey = key
-        goldResetFlags()
-        goldGate.paused = true
-        goldNote("PausingRolls", "Gold Bell is ready on the next roll (" .. tostring(bellSrc.source) .. ") - normal rolling paused")
-        local t0 = os.clock()
-        while rollInFlight > 0 and os.clock() - t0 < 10 do task.wait(0.05) end
-        if not cfg.AutoUseMegaDice2 then
-            finishGold(key, "ToggleDisabled", "Toggle turned off - cancelled, rolling released")
-            return
-        end
-        task.wait(0.75)
-        goldGate.pausedAtP, goldGate.leakWarned = rollFeed.presses, false
-        if not cfg.AutoUseMegaDice2 then
-            finishGold(key, "ToggleDisabled", "Toggle turned off - cancelled, rolling released")
-            return
-        end
-        if not readGold() then
-            local rang = goldGate.lastGoldRing and os.clock() - goldGate.lastGoldRing < 5
-            finishGold(key, "GoldBellEnded", (rang and "A roll that was already sent rang the Gold Bell" or "Gold Bell is not ready on the next roll anymore")
-                .. " - no dice used, rolling released")
-            return
-        end
+        goldGate.diceConsumed, goldGate.chestBroken, goldGate.buffActive, goldGate.waitLeft = false, false, false, nil
         local have = inventoryAmount(MEGA_DICE2_ID)
         goldGate.diceCount = have
         if have < 1 then
-            finishGold(key, "RollingWithGoldBellOnly", "No Mega Lucky Dice II V3 - event handled, rolling with Gold Bell only")
+            finishGold(key, "GoldNoDice", "Gold Bell active, no Mega Lucky Dice II - rolling continues")
             return
         end
-        goldNote("ConsumingMegaDice", "Using 1 Mega Lucky Dice II V3 (" .. fmtInt(have) .. " owned)")
-        local consumed, detail = consumeMegaDice2(have)
+        local feasible, why = goldFeasible()
+        if not feasible then
+            finishGold(key, "Skipped", "Gold Bell skipped (" .. tostring(why) .. ") - no dice used, rolling continues")
+            return
+        end
+        goldGate.paused = true
+        goldNote("Pausing", "Gold Bell + Mega Lucky Dice II - normal rolling paused")
+        local t0 = os.clock()
+        while rollInFlight > 0 and os.clock() - t0 < 10 do task.wait(0.05) end
+        if not cfg.AutoUseMegaDice2 then
+            finishGold(nil, "Off", "Auto Use Mega Lucky Dice II turned off - rolling released")
+            return
+        end
+        if not readGold() then
+            finishGold(key, "Watching", "Gold Bell was used by a roll already in progress - no dice used")
+            return
+        end
+        goldNote("Consuming", "Consuming 1 Mega Lucky Dice II")
+        local consumed, detail = consumeMegaDice2()
         if not consumed then
-            finishGold(key, "ConsumeFailed", "Mega Lucky Dice II V3 not used (" .. tostring(detail) .. ") - not retried, rolling released")
+            finishGold(key, "ConsumeFailed", "Mega Lucky Dice II not consumed (" .. tostring(detail) .. ") - rolling resumed")
             return
         end
         goldGate.diceConsumed = true
         goldGate.diceCount = inventoryAmount(MEGA_DICE2_ID)
         stats.MegaDice2Used = (stats.MegaDice2Used or 0) + 1
-        print("[GOLD BELL]", "Mega Lucky Dice II V3 consumed via " .. tostring(detail) .. " (" .. fmtInt(have) .. " -> " .. fmtInt(goldGate.diceCount) .. ")")
-        if not cfg.AutoUseMegaDice2 then
-            finishGold(key, "ToggleDisabled", "Toggle turned off after the dice was used - rolling released")
-            return
-        end
 
-        local limit = goldTimeout()
-        local deadline = os.clock() + limit
+        local deadline = os.clock() + goldTimeout()
         local chestSeen = findMegaChest() ~= nil
         local chestWasDue = false
-        goldNote("WaitingForChestBuff", "Dice used - waiting up to " .. limit .. "s for the x2 Chest Luck buff")
         while alive() do
             if not cfg.AutoUseMegaDice2 then
-                finishGold(key, "ToggleDisabled", "Toggle turned off - wait cancelled, rolling released")
+                finishGold(key, "Off", "Auto Use Mega Lucky Dice II turned off - rolling released")
                 return
             end
             if not readGold() then
-                finishGold(key, "GoldBellEnded", "Gold Bell was used by another roll during the wait - rolling released")
+                finishGold(key, "Watching", "Gold Bell ended while waiting - rolling resumed")
                 return
             end
-            local buffOn, buffLeft = chestBuffActive()
-            if buffOn then
-                goldGate.chestBroken, goldGate.buffActive, goldGate.buffLeft = true, true, buffLeft
-                finishGold(key, "RollingWithFullBuffs", "x2 Chest Luck confirmed" .. (buffLeft and (" (" .. goldClock(buffLeft) .. " left)") or "")
-                    .. " - rolling resumed with Gold Bell + Mega Lucky Dice II V3 + x2 Chest Luck")
+            if chestBuffActive() then
+                goldGate.chestBroken, goldGate.buffActive = true, true
+                finishGold(key, "BuffActive", "x2 Chest Luck confirmed - rolling resumed")
                 return
             end
             local chest = findMegaChest()
@@ -2592,24 +2521,19 @@ local function setupChristmasRngEvent()
             elseif left and left <= 0 then
                 chestWasDue = true
             end
-            if not chest and (chestSeen or (chestWasDue and left and left > 0)) and not goldGate.chestBroken then
+            if not chest and (chestSeen or (chestWasDue and left and left > 0)) then
                 goldGate.chestBroken = true
-                goldNote("WaitingForChestBuff", "Mega Chest broken - waiting for the x2 Chest Luck buff to show")
             end
             goldGate.waitLeft = math.max(0, math.ceil(deadline - os.clock()))
             if goldGate.chestBroken then
-                goldGate.detail = "chest broken, buff not shown yet"
+                goldNote("WaitingBuff", "Mega Chest broken - waiting for the x2 Chest Luck buff")
             elseif chest then
-                goldGate.detail = "Mega Chest is up - break it"
-            elseif left and left > 0 then
-                goldGate.detail = "Mega Chest spawns in " .. goldClock(left)
+                goldNote("WaitingChest", "Mega Chest is up - waiting for it to be broken")
             else
-                goldGate.detail = "waiting for the Mega Chest"
+                goldNote("WaitingChest", "Waiting for the Mega Chest" .. (left and left > 0 and (" (spawns in " .. math.ceil(left) .. "s)") or ""))
             end
-            if not cfg.AutoMega then goldGate.detail = goldGate.detail .. " (Auto Break Mega Chest is OFF)" end
             if os.clock() >= deadline then
-                goldNote("TimedOut", "No x2 Chest Luck after " .. limit .. "s - timed out (buff NOT confirmed)")
-                finishGold(key, "RollingWithGoldBellAndMegaDice", "Timed out - rolling resumed with Gold Bell + Mega Lucky Dice II V3 only (no second dice)")
+                finishGold(key, "TimedOut", "No x2 Chest Luck after " .. goldTimeout() .. "s - rolling resumed (buff NOT confirmed)")
                 return
             end
             task.wait(0.25)
@@ -2620,36 +2544,44 @@ local function setupChristmasRngEvent()
     local function goldTick()
         if goldGate.busy then return end
         if not cfg.AutoUseMegaDice2 then
-            if goldGate.enabled or goldGate.state ~= "Off" then goldDisarm() end
+            goldGate.paused, goldGate.armed = false, false
+            goldGate.state, goldGate.phase = "Off", "Off"
             return
         end
-        if not goldGate.enabled then
-            goldArm()
-            return
+        if os.clock() >= goldGate.nextArmCheck then
+            goldGate.nextArmCheck = os.clock() + 1
+            goldGate.diceCount = inventoryAmount(MEGA_DICE2_ID)
+            goldGate.armed = goldGate.diceCount >= 1 and (goldFeasible())
         end
         local gold, key = readGold()
         goldGate.goldActive = gold
         if not gold then
-            goldGate.sawInactive = true
-            if goldGate.state ~= "WatchingForNewGoldBell" then
-                goldNote("WatchingForNewGoldBell", "Watching - Gold Bell not ready yet")
+            goldGate.handledKey = nil
+            if goldGate.state ~= "Watching" then
+                goldGate.state = "Watching"
+                goldGate.phase = "Watching for a Gold Bell"
             end
             return
         end
-        if not goldGate.sawInactive then return end
+        if key == goldGate.handledKey then return end
         goldGate.busy = true
         local ok, err = pcall(runGoldSequence, key)
         goldGate.busy = false
         goldGate.paused = false
+        goldGate.consumePending = false
         if not ok then
             goldGate.handledKey = key
-            goldGate.sawInactive = false
-            goldNote("Error", "error: " .. tostring(err) .. " - rolling released")
+            goldNote("Error", "error: " .. tostring(err) .. " - rolling resumed")
         end
     end
 
+    loop("SledUpgrades", 1, function() return cfg.AutoBuySledUpgrades end, sledAutomation.SledUpgradePass)
+    loop("SledPurchase", 1, function() return cfg.AutoBuyNextSled end, sledAutomation.SledBuyPass)
+    loop("NightSelection", 0.1, function() return cfg.AutoPlayNightSled end, sledAutomation.NightSelectorPass)
+    loop("NightSled", 0.25, function() return cfg.AutoEnterSled or cfg.AutoUseSledBoost or cfg.AutoPlayNightSled end, sledAutomation.AutoSledPass)
+
     loop("DiceCraft", 4, function() return cfg.AutoCraftDice end, function() diceCraftPass() end)
-    loop("GoldBell", 0.1, function() return true end, goldTick)
+    loop("GoldBell", 0.25, function() return true end, goldTick)
 
     local joinFails = 0
     loop("Join", 8, function() return cfg.AutoJoin end, function()
@@ -2667,20 +2599,16 @@ local function setupChristmasRngEvent()
         task.spawn(function()
             while alive() do
                 if cfg.AutoRoll and idx <= cfg.RollThreads and inEvent() and not rollBlocked() then
-                    local nearLeft = goldGate.near and (bellSrc.due and 0 or bellSrc.rollsLeft)
-                    local feedEntry = rollFeed.start()
                     rollInFlight = rollInFlight + 1
-                    local ok, success, summary = pcall(doRoll)
+                    local ok, success = pcall(doRoll)
                     rollInFlight = rollInFlight - 1
-                    rollFeed.finish(feedEntry, ok and success)
-                    noteRollResult(nearLeft, ok and success, summary)
                     if ok and success then
                         if cfg.RollDelay > 0 then task.wait(cfg.RollDelay) else task.wait() end
                     else
                         task.wait(0.15)
                     end
                 else
-                    task.wait(goldGate.near and 0.1 or 0.4)
+                    task.wait(0.4)
                 end
             end
         end)
@@ -2734,13 +2662,9 @@ local function setupChristmasRngEvent()
         LastHeartbeat = 0,
     }
 
-    function weather.Log(...)
-        print("[AUTO WEATHER]", ...)
-    end
+    function weather.Log(...) end
 
-    function weather.Warn(...)
-        warn("[AUTO WEATHER]", ...)
-    end
+    function weather.Warn(...) end
 
     function weather.Clock(t)
         local ok, text = pcall(os.date, "%H:%M:%S", math.floor(t))
@@ -2919,8 +2843,6 @@ local function setupChristmasRngEvent()
         end
 
         if activeChest then return "paused-for-chest" end
-        if xmas.santa.on then return "paused-for-santa-zone" end
-        if xmas.mover.owner then return "paused-for-" .. tostring(xmas.mover.owner) end
 
         if tg.LastAttempt and (os.clock() - tg.LastAttempt) < c.RetryInterval then
             return "waiting-for-retry"
@@ -3046,7 +2968,6 @@ local function setupChristmasRngEvent()
     loop("Weather", function() return weather.Cfg.ScanInterval end, function() return cfg.AutoWeather end, weather.Pass)
 
     loop("Consume", 4, function() return cfg.AutoConsume end, consumePass)
-    loop("Elf", function() return elfFound and 120 or 20 end, function() return cfg.AutoElf end, elfPass)
     loop("Mega", 1.5, function() return cfg.AutoMega end, megaPass)
     loop("ZoneChests", 1, function()
         for _, z in ipairs(ZONES) do if cfg.AutoZone[z.n] then return true end end
@@ -3065,6 +2986,7 @@ local function setupChristmasRngEvent()
     end
 
     local subMain = mkSubTab(UI.EventTab, "Main")
+    UI.SledTab = mkSubTab(UI.EventTab, "Night Sled")
     local subDice = mkSubTab(UI.EventTab, "Dice")
     local subChests = mkSubTab(UI.EventTab, "Chests & Weather")
     local subUp = mkSubTab(UI.EventTab, "Upgrades & Stations")
@@ -3083,21 +3005,72 @@ local function setupChristmasRngEvent()
 
     local evRoll = section(subMain, "Rolling")
     toggle(evRoll, "Auto Roll", cfg.AutoRoll, function(v) cfg.AutoRoll = v end)
+    toggle(evRoll, "Hide Rolls Animation (No Pet Animation)", cfg.HideRolls, function(v) cfg.HideRolls = v end)
     evRoll:AddSlider({ Name = "Roll Delay (0 = max speed)", Min = 0, Max = 2, Default = cfg.RollDelay, Decimals = 0.01, Suffix = "s",
         Callback = function(v) cfg.RollDelay = tonumber(v) or 0 end })
     evRoll:AddSlider({ Name = "Parallel Rolls (Threads)", Min = 1, Max = MAX_ROLL_THREADS, Default = cfg.RollThreads, Decimals = 1,
         Callback = function(v) cfg.RollThreads = math.clamp(math.floor(tonumber(v) or 1), 1, MAX_ROLL_THREADS) end })
     label(evRoll, "More threads roll faster. Use 1-2 threads if you rely on the Gold Bell automation (Dice tab).")
 
-    local evDaily = section(subMain, "Daily Elf")
-    toggle(evDaily, "Auto Find Elf", cfg.AutoElf, function(v) cfg.AutoElf = v end)
-    evDaily:AddButton({ Name = "Find Elf Now", Callback = function()
-        task.spawn(function()
-            elfPass()
-            if not elfFound then say("Elf not found yet (see status).", 5) end
-        end)
-    end })
-    label(evDaily, "Finds the daily Elf for the Huge Plenty Fox reward.")
+    UI.SledControls = (function(sledTab)
+    local evNightSled = section(sledTab, "Night Sled")
+    toggle(evNightSled, "Auto Play Night Sled", cfg.AutoPlayNightSled, function(v)
+        cfg.AutoPlayNightSled = v
+        if v then sledAutomation.ResetNightSelectorNotice() end
+    end)
+    evNightSled:AddDropdown({
+        Name = "Night Mode",
+        Items = { "Selected Night", "Max Night", "Menu Selection" },
+        Default = cfg.NightMode,
+        Callback = function(v) cfg.NightMode = tostring(v) end,
+    })
+    evNightSled:AddSlider({
+        Name = "Selected Night",
+        Min = 1, Max = 10000, Default = cfg.SelectedNight, Decimals = 1,
+        Callback = function(v) cfg.SelectedNight = math.max(1, math.floor(tonumber(v) or 1)) end,
+    })
+    toggle(evNightSled, "Auto Enter The Sled Minigame", cfg.AutoEnterSled, function(v)
+        cfg.AutoEnterSled = v
+        if v then sledAutomation.ResetEnterTimer() end
+    end)
+    toggle(evNightSled, "Auto Use Boost When In Night Sled", cfg.AutoUseSledBoost, function(v) cfg.AutoUseSledBoost = v end)
+    local nightSledStatus = label(evNightSled, "Night Sled: Idle")
+
+    local evSledUpgrades = section(sledTab, "Sled Upgrades")
+    toggle(evSledUpgrades, "Auto Buy Sled Upgrades", cfg.AutoBuySledUpgrades, function(v)
+        cfg.AutoBuySledUpgrades = v
+        if v then sledAutomation.ResetUpgradeTimer() end
+    end)
+    local sledUpgradeOptions = { "Off" }
+    for _, upgrade in ipairs(sledAutomation.SLED_UPGRADES) do
+        table.insert(sledUpgradeOptions, upgrade.Name)
+    end
+    for priority = 1, #sledAutomation.SLED_UPGRADES do
+        local currentId = cfg.SledUpgradePriority[priority]
+        local currentName = sledAutomation.SLED_UPGRADE_BY_ID[currentId] and sledAutomation.SLED_UPGRADE_BY_ID[currentId].Name or "Off"
+        local priorityIndex = priority
+        evSledUpgrades:AddDropdown({
+            Name = "Priority " .. tostring(priorityIndex),
+            Items = sledUpgradeOptions,
+            Default = currentName,
+            Callback = function(value)
+                cfg.SledUpgradePriority[priorityIndex] = sledAutomation.SLED_UPGRADE_BY_NAME[tostring(value)] or "Off"
+                sledAutomation.ResetUpgradeTimer()
+            end,
+        })
+    end
+
+    local evSledCollection = section(sledTab, "Sled Collection")
+    toggle(evSledCollection, "Auto Buy Next Sled", cfg.AutoBuyNextSled, function(v)
+        cfg.AutoBuyNextSled = v
+        if v then sledAutomation.ResetBuyTimer() end
+        if not v then sledAutomation.CancelPending() end
+    end)
+    local nextSledStatus = label(evSledCollection, "Next Sled: -")
+
+    return { NightStatus = nightSledStatus, NextSledStatus = nextSledStatus }
+
+    end)(UI.SledTab)
 
     local evDice = section(subDice, "Get Lucky Dice (Dice Merchant)")
     toggle(evDice, "Auto Buy Dice", cfg.AutoDice, function(v)
@@ -3125,21 +3098,75 @@ local function setupChristmasRngEvent()
         cfg.CraftCoinReserve = math.max(0, parseNumberInput(v) or 0)
     end })
     local diceCraftLbl = label(evDiceCraft, "Dice: -")
-    label(evDiceCraft, "0 = craft as many as your dice and coins allow. A number = stop once you own that many Mega Lucky Dice II.")
+    UI.GigaDiceLabel = label(evDiceCraft, "Giga Dice: not inspected")
+    label(evDiceCraft, "Giga Dice: 32 Mega Lucky Dice II + 1B RNG Coins | 4 rolls")
+    evDiceCraft:AddButton({ Name = "Inspect Giga Dice", Callback = function()
+        local rows = {}
+        local found = gigaDiceInventory()
+        for id, amount in pairs(found) do
+            table.insert(rows, "Inventory: " .. tostring(id) .. " x" .. tostring(amount))
+        end
+
+        local network = RS:FindFirstChild("Network")
+        local remotes = {}
+        if network then
+            for _, remote in ipairs(network:GetChildren()) do
+                local name = string.lower(remote.Name)
+                if name:find("giga", 1, true) or name:find("dice", 1, true) then
+                    remotes[#remotes + 1] = remote.Name
+                    if #remotes >= 12 then break end
+                end
+            end
+        end
+        table.sort(remotes)
+        if #remotes > 0 then
+            table.insert(rows, "Network: " .. table.concat(remotes, ", "))
+        end
+
+        local directory = DirectoryMod()
+        if type(directory) == "table" then
+            local visited, matches, seen = 0, {}, {}
+            local function scan(node, depth, path)
+                if type(node) ~= "table" or depth > 7 or seen[node] or visited >= 4000 then return end
+                seen[node] = true
+                visited = visited + 1
+                local name = tostring(node.Name or node.name or node.DisplayName or node.displayName or "")
+                local id = tostring(node.id or node.Id or "")
+                if name:lower():find("giga", 1, true) or id:lower():find("giga", 1, true)
+                    or path:lower():find("giga", 1, true) then
+                    matches[#matches + 1] = (path ~= "" and path or name) .. (id ~= "" and (" [" .. id .. "]") or "")
+                end
+                for key, value in pairs(node) do
+                    if type(value) == "table" then
+                        scan(value, depth + 1, path == "" and tostring(key) or (path .. "." .. tostring(key)))
+                    elseif type(key) == "string" and key:lower():find("giga", 1, true) then
+                        matches[#matches + 1] = path .. "." .. key
+                    end
+                end
+            end
+            scan(directory, 0, "Directory")
+            table.sort(matches)
+            if #matches > 0 then
+                table.insert(rows, "Directory: " .. table.concat(matches, ", "))
+            end
+        end
+
+        if #rows == 0 then
+            UI.GigaDiceLabel:SetText("Giga Dice: item / remote not found in current data")
+        else
+            UI.GigaDiceLabel:SetText(table.concat(rows, "\n"))
+        end
+    end })
 
     local evGoldBell = section(subDice, "Gold Bell + Mega Lucky Dice II")
     toggle(evGoldBell, "Auto Use Mega Lucky Dice II (Gold Bell + Chest Luck)", cfg.AutoUseMegaDice2, function(v)
         cfg.AutoUseMegaDice2 = v
-        if v then
-            goldGate.enabled = false
-            goldGate.sawInactive = false
-        end
     end)
     evGoldBell:AddSlider({ Name = "Max Wait For Chest Luck", Min = 30, Max = 600, Default = cfg.GoldWaitTimeout, Decimals = 1, Suffix = "s",
         Callback = function(v) cfg.GoldWaitTimeout = math.max(30, math.min(600, math.floor(tonumber(v) or 180))) end })
     local goldBellLbl = label(evGoldBell, "Gold Bell: Off")
-    label(evGoldBell, "After a new Gold Bell, pause rolls, use one Mega Lucky Dice II V3, then wait up to this many seconds for the Mega Chest x2 Luck buff. If the buff does not appear before the timeout, resume rolling with Gold Bell + Mega Lucky Dice II V3 only. Enabling this toggle does not use a dice immediately.")
-    label(evGoldBell, "No Mega Lucky Dice II V3 = rolling just continues. For the x2 buff to appear in time, turn on Auto Break Mega Chest (Chests & Weather) + Farming tab breaking.")
+    label(evGoldBell, "On a Gold Bell with a Mega Lucky Dice II: pauses rolling, uses 1 dice, waits for the Mega Chest x2 Luck, then resumes. With no dice it keeps rolling.")
+    label(evGoldBell, "Needs: Auto Roll + Auto Break Mega Chest (Chests & Weather) + Farming tab breaking.")
 
     local evLuckyDice = section(subDice, "Use Lucky Dice (Timer)")
     toggle(evLuckyDice, "Auto Use Lucky Dice", cfg.UseDice1, function(v) cfg.UseDice1 = v end)
@@ -3216,7 +3243,6 @@ local function setupChristmasRngEvent()
     local evMega = section(subChests, "Mega Chest")
     toggle(evMega, "Auto Break Mega Chest (Teleport To It)", cfg.AutoMega, function(v) cfg.AutoMega = v end)
     label(evMega, "Teleports only while the chest is up - turn on the Farming tab features to break it. Breaking it gives x2 Chest Luck.")
-    label(evMega, "With Auto Farm Santa's Zone on (Santa's Workshop tab), the Mega RNG Chest goes first, then you return to Santa's Zone.")
 
     local evZone = section(subChests, "Luck Chests (Zones 2-5)")
     for _, z in ipairs(ZONES) do
@@ -3329,16 +3355,10 @@ local function setupChristmasRngEvent()
     label(evPot, "Drinks a picked potion only when that boost is not already running.")
 
     local GOLD_STATE_TEXT = {
-        Off = "Off", WatchingForNewGoldBell = "Watching for a new Gold Bell",
-        WaitingForCurrentBellToEnd = "Gold Bell was already ready - skipped this one",
-        PausingRolls = "Pausing rolls", ConsumingMegaDice = "Using 1 Mega Lucky Dice II V3",
-        WaitingForChestBuff = "Waiting for x2 Chest Luck", TimedOut = "Timed out",
-        RollingWithFullBuffs = "Rolling: Gold Bell + Mega Dice II + x2 Chest Luck",
-        RollingWithGoldBellAndMegaDice = "Rolling: Gold Bell + Mega Dice II (no x2)",
-        RollingWithGoldBellOnly = "Rolling: Gold Bell only (no Mega Dice II)",
-        ToggleDisabled = "Toggle off - released", GoldBellEnded = "Gold Bell used - released",
-        ConsumeFailed = "Dice not used - released", Error = "Error - released",
-        GoldBellRang = "Gold Bell rang",
+        Off = "off", Watching = "watching", GoldNoDice = "no dice - rolling", Skipped = "skipped - rolling",
+        Pausing = "pausing", Consuming = "using dice", ConsumeFailed = "dice not used - rolling",
+        WaitingChest = "waiting for chest", WaitingBuff = "waiting for x2 buff", BuffActive = "x2 confirmed - rolling",
+        TimedOut = "timed out - rolling", Error = "error - rolling",
     }
     task.spawn(function()
         while alive() do
@@ -3348,35 +3368,45 @@ local function setupChristmasRngEvent()
                     fmtInt(have.LD), fmtInt(have.LD2), fmtInt(have.MLD), fmtInt(have.MLD2),
                     fmtInt(stats.DiceCrafted), cfg.AutoCraftDice and diceCraft.status or "Auto Craft Dice is off"))
                 local buffOn, buffLeft = chestBuffActive()
-                local x2
-                if goldGate.buffActive or buffOn then
-                    x2 = "confirmed" .. (buffOn and buffLeft and (" (" .. weather.Countdown(buffLeft) .. " left)") or "")
-                else
-                    x2 = "not confirmed"
-                end
-                goldBellLbl:SetText(string.format(
-                    "Phase: %s\n%s%s\nGold Bell: %s | Dice used: %s | x2 Chest Luck: %s\nTimeout: %s | Rolling: %s | Mega II owned: %s (used %s)",
+                local flags = string.format("Gold %s | Dice %s | Used %s | Chest %s | x2 %s",
+                    goldGate.goldActive and "yes" or "no", fmtInt(have.MLD2),
+                    goldGate.diceConsumed and "yes" or "no", goldGate.chestBroken and "broken" or "-",
+                    buffOn and ("on" .. (buffLeft and (" " .. weather.Countdown(buffLeft)) or "")) or "off")
+                goldBellLbl:SetText(string.format("Gold Bell: %s%s\n%s\n%s | Rolling: %s | Mega II used: %s",
                     GOLD_STATE_TEXT[goldGate.state] or tostring(goldGate.state),
-                    tostring(goldGate.phase), goldGate.detail and goldGate.paused and (" - " .. goldGate.detail) or "",
-                    readGold() and "READY (next roll)" or (bellSrc.rollsLeft and ("in " .. fmtInt(bellSrc.rollsLeft) .. " rolls") or "not ready") .. (bellSrc.source == "none" and " [no bell data]" or (" [" .. tostring(bellSrc.source) .. "]")),
-                    goldGate.diceConsumed and "yes (1)" or "no", x2,
-                    goldGate.paused and goldGate.waitLeft and (goldGate.waitLeft .. "s left") or "-",
-                    (goldGate.paused or goldNewEventNow()) and "paused" or (goldGate.near and "1 at a time (Gold Bell close)" or "running"),
-                    fmtInt(have.MLD2), fmtInt(stats.MegaDice2Used)))
+                    goldGate.paused and goldGate.waitLeft and (" (" .. goldGate.waitLeft .. "s left)") or "",
+                    tostring(goldGate.phase), flags,
+                    rollBlocked() and "paused" or "running", fmtInt(stats.MegaDice2Used)))
             end)
-            task.wait(1)
+            task.wait(2)
         end
     end)
 
     task.spawn(function()
         while alive() do
             local text = string.format(
-                "In event: %s  |  RNG Coins: %s\nRolls: %d  Upgrades: %d  Sold: %d\nPotions crafted: %d  drunk: %d  |  Elf: %s  Mega: %d\n%s",
+                "In event: %s  |  RNG Coins: %s\nRolls: %d  RNG Upgrades: %d  Sold: %d\nSled Upgrades: %d  Sleds Bought: %d  |  Mega: %d\nPotions crafted: %d  drunk: %d\n%s",
                 inEvent() and "yes" or "no", shorten(balance()),
                 stats.Rolls, stats.Upgrades, stats.Sold,
-                stats.Crafted, stats.Drunk, stats.Elf and "found" or "not yet", stats.Mega,
-                tostring(stats.Last))
+                stats.SledUpgrades or 0, stats.SledsBought or 0, stats.Mega,
+                stats.Crafted, stats.Drunk, tostring(stats.Last))
             pcall(function() statusLabel:SetText(text) end)
+            pcall(function()
+                local stateText = sledAutomation.IsInInstance("NightSled") and "In Night Sled"
+                    or ((cfg.AutoEnterSled or cfg.AutoPlayNightSled) and "Waiting to enter" or "Idle")
+                local modeText = cfg.NightMode == "Max Night" and "Max Night"
+                    or (cfg.NightMode == "Menu Selection" and "Menu Selection"
+                    or ("Night " .. tostring(cfg.SelectedNight)))
+                UI.SledControls.NightStatus:SetText("Night Sled: " .. stateText .. " | " .. modeText)
+                local _, sled = sledAutomation.NextSledToBuy()
+                if sled then
+                    local level = sledAutomation.ReadSledLevel()
+                    UI.SledControls.NextSledStatus:SetText(string.format("Next Sled: %s | Level %s/%d | Coins %s/%s",
+                        sled.Name, tostring(level or "?"), sled.Level, shorten(balance()), shorten(sled.Price)))
+                else
+                    UI.SledControls.NextSledStatus:SetText("Next Sled: collection complete")
+                end
+            end)
             task.wait(2)
         end
     end)
@@ -3386,648 +3416,21 @@ local function setupChristmasRngEvent()
         if alive() and cfg.AutoJoin and not inEvent() then enterEvent() end
     end)
 
-    function xmas.install()
-        local RunService = game:GetService("RunService")
-        local LOG = "[Christmas RNG]"
-        local mover = xmas.mover
-        local santa = xmas.santa
-
-        local function chestOwnsMovement()
-            return visiting or megaUp or activeChest ~= nil
-        end
-        function mover.take(who)
-            if mover.owner and mover.owner ~= who then return false end
-            if chestOwnsMovement() then return false end
-            mover.owner = who
-            return true
-        end
-        function mover.drop(who)
-            if mover.owner == who then mover.owner = nil end
-        end
-
-        local function withIdentity(fn, ...)
-            setIdentity(2)
-            local res = table.pack(pcall(fn, ...))
-            setIdentity(7)
-            return table.unpack(res, 1, res.n)
-        end
-
-        local function saveData()
-            local S = SaveMod()
-            if not (S and S.Get) then return nil end
-            local ok, data = pcall(S.Get)
-            return ok and type(data) == "table" and data or nil
-        end
-
-        local function bar(n, total, width)
-            width = width or 20
-            local filled = math.clamp(math.floor((n / math.max(total, 1)) * width + 0.5), 0, width)
-            return string.rep("#", filled) .. string.rep("-", width - filled)
-        end
-
-        ---------------------------------------------------------------- Hidden Presents
-        local HIDDEN = { TELEPORT_DELAY = 1, SETTLE = 0.8, REPORT_WAIT = 0.5, INTERVAL = 5, MAX_PASSES = 3,
-            HEIGHT = 1.5, SEARCH_RADIUS = 20, TOTAL_FALLBACK = 22, RETRY_AFTER = 60 }
-        local hidden = { running = false, status = "Off", total = nil, nextRun = 0, done = false,
-            pin = nil, pinned = nil, back = nil }
-
-        local function hiddenMod() return rmod("Hidden", "Library", "Util", "ChristmasRngHidden") end
-        local function hiddenFoundSet()
-            local list
-            local data = saveData()
-            local cr = data and data.ChristmasRng
-            if type(cr) == "table" and type(cr.HiddenPresents) == "table" then list = cr.HiddenPresents end
-            if not list then
-                local H = hiddenMod()
-                if H and type(H.List) == "function" then
-                    local ok, l = pcall(H.List)
-                    if ok and type(l) == "table" then list = l end
-                end
-            end
-            local set, n = {}, 0
-            if list then
-                for _, id in pairs(list) do
-                    if not set[id] then set[id] = true n = n + 1 end
-                end
-            end
-            return set, n, list ~= nil
-        end
-        local function hiddenTotal()
-            if hidden.total then return hidden.total end
-            local H = hiddenMod()
-            if H and type(H.Total) == "function" then
-                local ok, t = pcall(H.Total)
-                t = ok and tonumber(t)
-                if t and t > 0 then hidden.total = t return t end
-            end
-            return HIDDEN.TOTAL_FALLBACK
-        end
-        local function hiddenRelease()
-            if hidden.pin then pcall(function() hidden.pin:Disconnect() end) end
-            hidden.pin = nil
-            if hidden.pinned then pcall(function() hidden.pinned.Anchored = false end) end
-            hidden.pinned = nil
-            mover.drop("Hidden Presents")
-        end
-        local function partOf(inst)
-            local p = inst.Parent
-            if not p then return nil end
-            if p:IsA("BasePart") then return p end
-            if p:IsA("Attachment") and p.Parent and p.Parent:IsA("BasePart") then return p.Parent end
-            return p:FindFirstChildWhichIsA("BasePart", true)
-        end
-        local function findInteractable(pos)
-            local best, bestDist
-            local function consider(d)
-                if d:IsA("ClickDetector") or d:IsA("ProximityPrompt") then
-                    local part = partOf(d)
-                    if part then
-                        local dist = (part.Position - pos).Magnitude
-                        if dist <= HIDDEN.SEARCH_RADIUS and (not bestDist or dist < bestDist) then best, bestDist = d, dist end
-                    end
-                end
-            end
-            local okR, parts = pcall(function() return workspace:GetPartBoundsInRadius(pos, HIDDEN.SEARCH_RADIUS) end)
-            if okR and type(parts) == "table" then
-                for _, part in ipairs(parts) do
-                    for _, d in ipairs(part:GetChildren()) do
-                        consider(d)
-                        if d:IsA("Attachment") then for _, a in ipairs(d:GetChildren()) do consider(a) end end
-                    end
-                    if part.Parent and part.Parent ~= workspace then
-                        for _, d in ipairs(part.Parent:GetChildren()) do consider(d) end
-                    end
-                end
-            end
-            if best then return best end
-            for _, d in ipairs(workspace:GetDescendants()) do consider(d) end
-            return best
-        end
-        local function screenClick(pos)
-            local okV, VIM = pcall(function() return game:GetService("VirtualInputManager") end)
-            if not (okV and VIM) then return false end
-            local cam = workspace.CurrentCamera
-            local hrp = rootPart()
-            if not cam then return false end
-            if hrp then
-                cam.CFrame = CFrame.lookAt(hrp.Position + Vector3.new(0, 4, 0), pos)
-                task.wait(0.15)
-            end
-            local v, onScreen = cam:WorldToViewportPoint(pos)
-            if not onScreen then return false end
-            local ok = pcall(function()
-                VIM:SendMouseButtonEvent(v.X, v.Y, 0, true, game, 0)
-                task.wait(0.05)
-                VIM:SendMouseButtonEvent(v.X, v.Y, 0, false, game, 0)
-            end)
-            return ok
-        end
-        local function clickPresent(spot)
-            local pos = spot.CFrame.Position
-            local target = findInteractable(pos)
-            if target then
-                if target:IsA("ClickDetector") and type(fireclickdetector) == "function" then
-                    pcall(fireclickdetector, target)
-                    return "click detector"
-                elseif target:IsA("ProximityPrompt") and type(fireproximityprompt) == "function" then
-                    pcall(fireproximityprompt, target)
-                    return "proximity prompt"
-                end
-            end
-            if screenClick(pos) then return "screen click" end
-            return "none"
-        end
-        local function hiddenKeepGoing()
-            return alive() and cfg.AutoHiddenPresents and inEvent()
-        end
-        local function hiddenVisit(spot, pass, total)
-            local hrp = rootPart()
-            if not hrp then return false end
-            if not hidden.back and not santa.on then hidden.back = hrp.CFrame end
-            local started = os.clock()
-            local pinCF = spot.CFrame + Vector3.new(0, HIDDEN.HEIGHT, 0)
-            pcall(function()
-                hrp.AssemblyLinearVelocity = Vector3.zero
-                hrp.AssemblyAngularVelocity = Vector3.zero
-                hrp.CFrame = pinCF
-                hrp.Anchored = true
-            end)
-            hidden.pinned = hrp
-            hidden.pin = RunService.Heartbeat:Connect(function()
-                local r = rootPart()
-                if r ~= hidden.pinned then return end
-                pcall(function()
-                    r.AssemblyLinearVelocity = Vector3.zero
-                    r.CFrame = pinCF
-                end)
-            end)
-            pcall(function() LocalPlayer:RequestStreamAroundAsync(spot.CFrame.Position) end)
-            task.wait(HIDDEN.TELEPORT_DELAY)
-            local how = "skipped"
-            if rootPart() == hrp and hiddenKeepGoing() then
-                local okClick, res = pcall(clickPresent, spot)
-                how = okClick and tostring(res) or ("error: " .. tostring(res))
-                task.wait(HIDDEN.SETTLE)
-                if not hiddenFoundSet()[spot.Id] then
-                    invokeCustom("VJ_Report", spot.Id)
-                    task.wait(HIDDEN.REPORT_WAIT)
-                end
-            end
-            hiddenRelease()
-            local _, now = hiddenFoundSet()
-            print(LOG, string.format("[Hidden Presents] pass %d | present #%s | %s | found %d/%d", pass, tostring(spot.Id), how, now, total))
-            local rest = HIDDEN.INTERVAL - (os.clock() - started)
-            local t1 = os.clock()
-            while rest > 0 and os.clock() - t1 < rest and hiddenKeepGoing() do task.wait(0.2) end
-            return true
-        end
-        local function hiddenRunInner()
-            if not inEvent() then hidden.status = "Waiting - not inside Christmas RNG" return end
-            local H = hiddenMod()
-            if not (H and type(H.Spots) == "function") then hidden.status = "ChristmasRngHidden module not found" return end
-            local spots
-            local t0 = os.clock()
-            repeat
-                local ok, list = pcall(H.Spots)
-                spots = ok and type(list) == "table" and list or {}
-                if #spots == 0 then task.wait(1) end
-            until #spots > 0 or os.clock() - t0 > 30 or not hiddenKeepGoing()
-            if #spots == 0 then hidden.status = "No hidden present spots loaded yet - retrying later" return end
-            table.sort(spots, function(a, b) return (tonumber(a.Id) or 0) < (tonumber(b.Id) or 0) end)
-            local total = hiddenTotal()
-            hidden.back = nil
-            for pass = 1, HIDDEN.MAX_PASSES do
-                local _, n = hiddenFoundSet()
-                if n >= total then break end
-                for _, spot in ipairs(spots) do
-                    if not hiddenKeepGoing() then return end
-                    local found, count = hiddenFoundSet()
-                    if count >= total then break end
-                    if not found[spot.Id] and typeof(spot.CFrame) == "CFrame" then
-                        local waited = os.clock()
-                        while hiddenKeepGoing() and not mover.take("Hidden Presents") do
-                            hidden.status = "Paused - a chest or machine visit has priority"
-                            task.wait(1)
-                            if os.clock() - waited > 600 then return end
-                        end
-                        if cfg.AutoMega and findMegaChest() then
-                            mover.drop("Hidden Presents")
-                            hidden.status = "Paused - Mega RNG Chest is up"
-                            task.wait(2)
-                        elseif hiddenKeepGoing() then
-                            hidden.status = string.format("Pass %d - going to present #%s", pass, tostring(spot.Id))
-                            hiddenVisit(spot, pass, total)
-                        end
-                        mover.drop("Hidden Presents")
-                    end
-                end
-            end
-            local _, final = hiddenFoundSet()
-            hidden.done = final >= total
-            hidden.status = hidden.done and "All hidden presents found!" or string.format("Finished %d passes - %d/%d found, retrying in %ds", HIDDEN.MAX_PASSES, final, total, HIDDEN.RETRY_AFTER)
-            print(LOG, "[Hidden Presents] " .. hidden.status)
-            local hrp = rootPart()
-            if hidden.back and hrp and not santa.on and not chestOwnsMovement() and mover.owner == nil then
-                pcall(function() hrp.CFrame = hidden.back end)
-            end
-            hidden.back = nil
-        end
-        local function hiddenRun()
-            if hidden.running or os.clock() < hidden.nextRun then return end
-            hidden.running = true
-            local ok, err = pcall(hiddenRunInner)
-            hiddenRelease()
-            hidden.running = false
-            hidden.nextRun = os.clock() + (hidden.done and 30 or HIDDEN.RETRY_AFTER)
-            if not ok then
-                hidden.status = "Error: " .. tostring(err)
-                warn(LOG, "[Hidden Presents] " .. tostring(err))
-            end
-        end
-        loop("HiddenPresents", 2, function() return cfg.AutoHiddenPresents end, hiddenRun)
-        pcall(function()
-            local pg = LocalPlayer:FindFirstChild("PlayerGui")
-            local holders = { pg }
-            pcall(function() holders[#holders + 1] = game:GetService("CoreGui") end)
-            pcall(function() if gethui then holders[#holders + 1] = gethui() end end)
-            for _, c in ipairs(holders) do
-                pcall(function()
-                    for _, child in ipairs(c:GetChildren()) do
-                        if child.Name == "VyHiddenPresentsUI" or child.Name == "VyHiddenPresentsUI_v3" or child.Name == "VyHiddenPresentsUI_v4" then child:Destroy() end
-                    end
-                end)
-            end
-        end)
-
-        ---------------------------------------------------------------- Santa's Zone
-        local SANTA_LEASH = 25
-        local function santaDisplaced(hrp)
-            return (hrp.Position - xmas.SANTA_ZONE_POSITION).Magnitude > SANTA_LEASH
-        end
-        local function megaChestUid()
-            local chest = xmas.megaChest
-            if not (chest and chest.Parent) then return nil end
-            local uid
-            pcall(function() uid = chest:GetAttribute("BreakableUID") end)
-            if uid == nil and chest.Parent then pcall(function() uid = chest.Parent:GetAttribute("BreakableUID") end) end
-            return uid
-        end
-        local function santaTick()
-            if not cfg.AutoSantaZone then return end
-            if not inEvent() then santa.status = "Waiting - not inside Christmas RNG" return end
-            local hrp = rootPart()
-            if not hrp then santa.status = "Waiting for character" return end
-            local tick = farmShared.tick
-            if megaUp then
-                local uid = megaChestUid()
-                santa.status = uid and "Breaking the Mega RNG Chest first" or "Mega RNG Chest is up - moving to it"
-                if tick and uid ~= nil then pcall(tick, { priority = uid }) end
-                return
-            end
-            if activeChest == "zone" then
-                santa.status = "Paused - breaking a Luck Chest first"
-                if tick then pcall(tick, {}) end
-                return
-            end
-            if visiting or mover.owner then
-                santa.status = "Paused - " .. (mover.owner and tostring(mover.owner) or "machine visit") .. " is moving the character"
-                return
-            end
-            if santaDisplaced(hrp) or santa.root ~= hrp then
-                if os.clock() - (santa.lastTp or 0) < 2 then return end
-                santa.lastTp, santa.root = os.clock(), hrp
-                pcall(function() LocalPlayer:RequestStreamAroundAsync(xmas.SANTA_ZONE_POSITION) end)
-                local r = rootPart()
-                if not r then return end
-                pcall(function()
-                    r.CFrame = xmas.santaBack()
-                    r.AssemblyLinearVelocity = Vector3.zero
-                end)
-                santa.root = r
-                santa.status = "Teleported to Santa's Zone"
-                return
-            end
-            if not tick then santa.status = "Farming engine not ready yet" return end
-            local range = farmShared.range and farmShared.range() or nil
-            local ok, err = pcall(tick, { center = xmas.SANTA_ZONE_POSITION, range = range })
-            santa.status = ok and ("Farming Santa's Zone (range " .. tostring(range or "?") .. " studs)") or ("Farm error: " .. tostring(err))
-        end
-        function xmas.setSanta(on)
-            on = on == true
-            if on == santa.on then return end
-            local hrp = rootPart()
-            if on then
-                santa.origin = (megaUp and megaBack) or (activeChest == "zone" and zoneBack) or (hrp and hrp.CFrame) or nil
-                santa.on = true
-                santa.root = nil
-                farmShared.owner = "Santa's Zone"
-                if megaUp then megaBack, xmas.megaBackIsSanta = xmas.santaBack(), true end
-                if activeChest == "zone" and zoneBack then zoneBack, xmas.zoneBackIsSanta = xmas.santaBack(), true end
-                santa.status = "Starting"
-                print(LOG, "[Santa's Zone] On - farming at Santa's Zone (Mega RNG Chest has priority)")
-            else
-                santa.on = false
-                if farmShared.owner == "Santa's Zone" then farmShared.owner = nil end
-                local origin = santa.origin
-                santa.origin = nil
-                if megaUp and xmas.megaBackIsSanta then megaBack, xmas.megaBackIsSanta = origin, false end
-                if zoneBack and xmas.zoneBackIsSanta then zoneBack, xmas.zoneBackIsSanta = origin, false end
-                if origin and hrp and not chestOwnsMovement() and mover.owner == nil then
-                    pcall(function() hrp.CFrame = origin end)
-                end
-                santa.status = "Off"
-                print(LOG, "[Santa's Zone] Off")
-            end
-        end
-        loop("SantaZone", 0.2, function() return cfg.AutoSantaZone and santa.on end, santaTick)
-
-        ---------------------------------------------------------------- Christmas treats
-        local TREAT_REFRESH = 10
-        local TREAT_UNREADABLE_COOLDOWN = 300
-        local TREATS = {
-            { key = "AutoHotCocoa", label = "Hot Cocoa", remote = "HotCocoa_Consume" },
-            { key = "AutoCookie", label = "Christmas Cookie", remote = "ChristmasCookie_Consume" },
-        }
-        local function squash(s) return tostring(s or ""):lower():gsub("[%s_%-]", "") end
-        local function treatOwned(t)
-            local data = saveData()
-            local inv = data and data.Inventory
-            if type(inv) ~= "table" then return 0, nil end
-            local want, n, where = squash(t.label), 0, nil
-            for cat, items in pairs(inv) do
-                if type(items) == "table" then
-                    for _, item in pairs(items) do
-                        if type(item) == "table" and type(item.id) == "string" and squash(item.id) == want then
-                            n = n + (tonumber(item._am) or 1)
-                            where = tostring(cat) .. "/" .. item.id
-                        end
-                    end
-                end
-            end
-            return n, where
-        end
-        local function treatBuffLeft(t)
-            local best
-            local data = saveData()
-            local buffs = data and data.Buffs
-            if type(buffs) == "table" then
-                local want = squash(t.label)
-                for k, b in pairs(buffs) do
-                    if type(b) == "table" and (squash(k) == want or squash(b.id) == want or squash(b.Name) == want) then
-                        local r = tonumber(b.remaining) or tonumber(b.Remaining) or tonumber(b.timeLeft) or tonumber(b.TimeLeft)
-                        if r and (not best or r > best) then best = r end
-                    end
-                end
-            end
-            pcall(function()
-                local pg = LocalPlayer:FindFirstChild("PlayerGui")
-                local main = pg and pg:FindFirstChild("Main")
-                local boosts = main and main:FindFirstChild("Boosts")
-                local frame = boosts and boosts:FindFirstChild("Buffs_" .. t.label)
-                local tl = frame and frame:FindFirstChild("TimeLeft")
-                if frame and (not frame:IsA("GuiObject") or frame.Visible) and tl and tl:IsA("GuiObject") and tl.Visible then
-                    local secs = parseCountdown(tl.Text)
-                    if secs and (not best or secs > best) then best = secs end
-                end
-            end)
-            return best
-        end
-        for _, t in ipairs(TREATS) do
-            t.status, t.nextTry = "Off", 0
-            loop("Treat " .. t.label, 5, function() return cfg[t.key] end, function()
-                if os.clock() < t.nextTry then return end
-                local owned, where = treatOwned(t)
-                local left = treatBuffLeft(t)
-                if left and left > TREAT_REFRESH then
-                    t.status = string.format("Active (%s left) - %s owned", goldClock(left), fmtInt(owned))
-                    t.nextTry = os.clock() + math.min(30, left - TREAT_REFRESH)
-                    return
-                end
-                if owned < 1 then
-                    t.status = "None owned (no '" .. t.label .. "' item found in your inventory)"
-                    t.nextTry = os.clock() + 15
-                    return
-                end
-                if not netRemote(t.remote) then
-                    t.status = t.remote .. " remote not found"
-                    t.nextTry = os.clock() + 30
-                    return
-                end
-                local ok, res = netInvoke(t.remote)
-                task.wait(1.5)
-                local after = treatOwned(t)
-                if after < owned then
-                    local nowLeft = treatBuffLeft(t)
-                    if nowLeft then
-                        t.status = string.format("Used 1 %s (%s owned) - buff %s", t.label, fmtInt(after), goldClock(nowLeft))
-                        t.nextTry = os.clock() + 5
-                    else
-                        t.status = string.format("Used 1 %s (%s owned) - buff timer not readable, next check in %s", t.label, fmtInt(after), goldClock(TREAT_UNREADABLE_COOLDOWN))
-                        t.nextTry = os.clock() + TREAT_UNREADABLE_COOLDOWN
-                    end
-                    print(LOG, "[Treats] Used 1 " .. t.label .. " (" .. tostring(where) .. ")")
-                else
-                    t.status = "Use failed (" .. (not ok and tostring(res) or (res == false and "refused" or "inventory did not change")) .. ") - retrying in 30s"
-                    t.nextTry = os.clock() + 30
-                end
-            end)
-        end
-
-        ---------------------------------------------------------------- Christmas Tree
-        local tree = { busy = false, status = "Off", deposited = 0, rebirths = 0, nextTry = 0 }
-        local function ornUtil()
-            if tree.util then return tree.util end
-            local lib = ReplicatedStorage:FindFirstChild("Library")
-            if not lib then return nil end
-            local util = lib:FindFirstChild("Util")
-            local mod = util and util:FindFirstChild("ChristmasRngOrnamentsUtil")
-            if not mod then mod = lib:FindFirstChild("ChristmasRngOrnamentsUtil", true) end
-            if not (mod and mod:IsA("ModuleScript")) then return nil end
-            local ok, m = withIdentity(require, mod)
-            if ok and type(m) == "table" then tree.util = m end
-            return tree.util
-        end
-        local function treeActions()
-            local names = {}
-            for part in tostring(cfg.TreeActions or ""):gmatch("[^,%s]+") do names[#names + 1] = part end
-            if #names < 3 then return nil end
-            return { Deposit = names[1], Claim = names[2], Rebirth = names[3] }
-        end
-        local function readTree(U)
-            local data = saveData()
-            local raw = data and data.ChristmasRng and data.ChristmasRng.Ornaments
-            local ok, t = withIdentity(U.Read, raw)
-            if not (ok and type(t) == "table") then return nil end
-            local need = tonumber(t.Need) or 5
-            local kinds = type(t.Kinds) == "table" and t.Kinds or {}
-            local count = tonumber(U.KINDS) or 5
-            local complete, have = true, 0
-            for k = 1, count do
-                local v = tonumber(kinds[k]) or 0
-                have = have + math.min(v, need)
-                if v < need then complete = false end
-            end
-            return { need = need, kinds = kinds, count = count, complete = complete, have = have }
-        end
-        local function treeText(st)
-            local parts = {}
-            for k = 1, st.count do parts[#parts + 1] = string.format("%d/%d", math.min(tonumber(st.kinds[k]) or 0, st.need), st.need) end
-            return table.concat(parts, " ")
-        end
-        local function treeFail(what, ok, res, msg)
-            local why = (not ok and tostring(res)) or (type(msg) == "string" and msg) or (type(res) == "string" and res) or (res == false and "refused") or "no change in save data"
-            if needsVisit(why) then why = why .. " - stand next to a Christmas Tree" end
-            tree.status = what .. " failed: " .. why
-            tree.nextTry = os.clock() + 30
-            print(LOG, "[Christmas Tree] " .. tree.status)
-        end
-        local function treePassInner()
-            if not inEvent() then tree.status = "Waiting - not inside Christmas RNG" return end
-            local U = ornUtil()
-            if not (U and type(U.Read) == "function") then tree.status = "ChristmasRngOrnamentsUtil module not found" return end
-            if type(U.Enabled) == "function" then
-                local okEn, en = withIdentity(U.Enabled)
-                if okEn and not en then tree.status = "Christmas Tree is not enabled right now" return end
-            end
-            local st = readTree(U)
-            if not st then tree.status = "Could not read the tree" return end
-            local acts = treeActions()
-            if st.complete then
-                if not acts then tree.status = "Tree complete (" .. treeText(st) .. ") - set the 3 tree action names to claim + rebirth" return end
-                local ok, res, msg = invokeCustom(acts.Claim)
-                if ok and res == true then task.wait(0.5) end
-                local ok2, res2, msg2 = invokeCustom(acts.Rebirth)
-                task.wait(1)
-                local after = readTree(U)
-                if after and not after.complete then
-                    tree.rebirths = tree.rebirths + 1
-                    tree.status = "Claimed + reborn (" .. tree.rebirths .. " this session)"
-                    print(LOG, "[Christmas Tree] " .. tree.status)
-                else
-                    treeFail("Claim/Rebirth", ok2, res2, msg2 or msg)
-                end
-                return
-            end
-            local data = saveData()
-            local misc = data and data.Inventory and data.Inventory.Misc
-            if type(misc) ~= "table" then tree.status = "Decorating: " .. treeText(st) .. " (inventory not readable)" return end
-            local payload, total, planned = {}, 0, {}
-            for uid, item in pairs(misc) do
-                local am = type(item) == "table" and (tonumber(item._am) or 1) or 0
-                if type(item) == "table" and type(item.id) == "string" and am > 0 then
-                    local okK, kind = withIdentity(U.KindOf, item.id)
-                    if okK and type(kind) == "number" then
-                        local onTree = (tonumber(st.kinds[kind]) or 0) + (planned[kind] or 0)
-                        local take = math.min(am, st.need - onTree)
-                        if take > 0 then
-                            payload[uid] = take
-                            planned[kind] = (planned[kind] or 0) + take
-                            total = total + take
-                        end
-                    end
-                end
-            end
-            if total <= 0 then tree.status = "Decorating: " .. treeText(st) .. " - no ornaments to add" return end
-            if not acts then tree.status = "Decorating: " .. treeText(st) .. " - " .. total .. " ornaments ready, set the 3 tree action names" return end
-            local ok, res, msg = invokeCustom(acts.Deposit, payload)
-            task.wait(1)
-            local after = readTree(U)
-            if after and after.have > st.have then
-                local added = after.have - st.have
-                tree.deposited = tree.deposited + added
-                tree.status = "Added " .. added .. " ornaments: " .. treeText(after)
-                print(LOG, "[Christmas Tree] " .. tree.status)
-            else
-                treeFail("Deposit", ok, res, msg)
-            end
-        end
-        loop("ChristmasTree", 10, function() return cfg.AutoTree end, function()
-            if tree.busy or os.clock() < tree.nextTry then return end
-            tree.busy = true
-            local ok, err = pcall(treePassInner)
-            tree.busy = false
-            if not ok then tree.status = "Error: " .. tostring(err) tree.nextTry = os.clock() + 30 end
-        end)
-
-        ---------------------------------------------------------------- cleanup on Stop / re-execution
-        track({ Disconnect = function()
-            pcall(hiddenRelease)
-            santa.on = false
-            if farmShared.owner == "Santa's Zone" then farmShared.owner = nil end
-        end })
-
-        ---------------------------------------------------------------- UI
-        local subWorkshop = mkSubTab(UI.EventTab, "Santa's Workshop")
-        local secSanta = section(subWorkshop, "Santa's Zone")
-        toggle(secSanta, "Auto Farm Santa's Zone", cfg.AutoSantaZone, function(v)
-            cfg.AutoSantaZone = v
-            xmas.setSanta(v)
-        end)
-        local santaLbl = label(secSanta, "Santa's Zone: Off")
-        label(secSanta, "Teleports to Santa's Zone and breaks the breakables there (uses the Farming tab range). If Auto Break Mega Chest is on, the Mega RNG Chest goes first, then you come back here.")
-
-        local secHidden = section(subWorkshop, "Hidden Presents")
-        toggle(secHidden, "Auto Find Hidden Presents", cfg.AutoHiddenPresents, function(v)
-            cfg.AutoHiddenPresents = v
-            if v then hidden.nextRun, hidden.done = 0, false else hidden.status = "Off" end
-        end)
-        local hiddenLbl = label(secHidden, "Hidden Presents: -")
-        label(secHidden, "Visits each hidden present you have not found yet (3 passes). Chests have priority. Each present gives more Golden, Rainbow and Shiny luck for the whole event.")
-
-        local secTree = section(subWorkshop, "Christmas Tree")
-        toggle(secTree, "Auto Decorate & Rebirth Tree", cfg.AutoTree, function(v)
-            cfg.AutoTree = v
-            if v then tree.nextTry = 0 else tree.status = "Off" end
-        end)
-        secTree:AddTextbox({ Name = "Tree Actions (Deposit, Claim, Rebirth)", Default = cfg.TreeActions, Finished = true, Callback = function(v)
-            cfg.TreeActions = tostring(v or "")
-            tree.nextTry = 0
-        end })
-        local treeLbl = label(secTree, "Christmas Tree: Off")
-        label(secTree, "Adds only the ornaments each kind still needs, then claims and rebirths a finished tree. The 3 action names are the game's Instancing_InvokeCustomFromClient actions - capture them once (like EW_Allocate) and paste them here, separated by commas.")
-
-        local secTreats = section(subWorkshop, "Christmas Treats")
-        for _, t in ipairs(TREATS) do
-            toggle(secTreats, "Auto Use " .. t.label, cfg[t.key], function(v)
-                cfg[t.key] = v
-                t.nextTry = 0
-                if not v then t.status = "Off" end
-            end)
-        end
-        local treatLbl = label(secTreats, "Treats: Off")
-        label(secTreats, "Uses one when you own it and its boost is not running (or has under " .. TREAT_REFRESH .. "s left).")
-
-        task.spawn(function()
-            while alive() do
-                pcall(function()
-                    santaLbl:SetText("Santa's Zone: " .. (cfg.AutoSantaZone and tostring(santa.status) or "Off"))
-                    local _, n, known = hiddenFoundSet()
-                    local total = hiddenTotal()
-                    hiddenLbl:SetText(string.format("Hidden Presents: %d / %d%s\n[%s]\n%s", n, total, n >= total and " - complete!" or "",
-                        bar(n, total), cfg.AutoHiddenPresents and tostring(hidden.status) or (known and "Toggle is off" or "Save data not loaded yet")))
-                    treeLbl:SetText("Christmas Tree: " .. (cfg.AutoTree and tostring(tree.status) or "Off")
-                        .. (tree.deposited > 0 and ("\nOrnaments added: " .. tree.deposited) or "") .. (tree.rebirths > 0 and (" | Rebirths: " .. tree.rebirths) or ""))
-                    local lines = {}
-                    for _, t in ipairs(TREATS) do lines[#lines + 1] = t.label .. ": " .. (cfg[t.key] and tostring(t.status) or "Off") end
-                    treatLbl:SetText(table.concat(lines, "\n"))
-                end)
-                task.wait(1)
-            end
-        end)
-        xmas.hidden, xmas.tree, xmas.treats = hidden, tree, TREATS
-    end
-    xmas.install()
-
     genv.VyChristmasRng = {
         Config = cfg, Stats = stats,
         Join = enterEvent, SellNow = function() return sellPass(true) end,
         Upgrade = pickUpgrade,
+        BuySledUpgrade = sledAutomation.SledUpgradePass,
+        BuyNextSled = sledAutomation.SledBuyPass,
+        AutoSled = sledAutomation.AutoSledPass,
+        NightSelector = sledAutomation.NightSelectorPass,
         CraftDice = function(target) return diceCraftPass(target) end,
         Debug = {
             planDiceCraft = planDiceCraft, craftableNow = craftableNow, diceInventory = diceInventory,
+            gigaDiceInventory = gigaDiceInventory, readSledLevel = sledAutomation.ReadSledLevel,
+            nextSledToBuy = sledAutomation.NextSledToBuy, sledUpgradePriority = cfg.SledUpgradePriority,
             parseBellRang = parseBellRang, parseCountdown = parseCountdown, chestBuffActive = chestBuffActive,
-            goldGate = goldGate, rollBlocked = rollBlocked, diceCraft = diceCraft, rollFeed = rollFeed,
-            xmas = xmas, farmShared = farmShared,
+            goldGate = goldGate, rollBlocked = rollBlocked, diceCraft = diceCraft,
             weatherRead = weather.Read, weatherResolve = weather.Resolve, weatherLabel = weather.LabelText,
         },
     }
@@ -4134,16 +3537,13 @@ do
 
     local fastOn, fastId, lastAssign, lastSend = false, 0, {}, 0
 
-    local function fastFarmTick(opts)
-        opts = type(opts) == "table" and opts or {}
+    local function fastFarmTick()
         local net = ReplicatedStorage:FindFirstChild("Network")
         local things = workspace:FindFirstChild("__THINGS")
         local folder = things and things:FindFirstChild("Breakables")
         local character = LocalPlayer.Character
         local hrp = character and character:FindFirstChild("HumanoidRootPart")
         if not (net and folder and hrp) then return end
-        local center = typeof(opts.center) == "Vector3" and opts.center or hrp.Position
-        local range = tonumber(opts.range) or tapRange
         local PlayerPet = require(ReplicatedStorage.Library.Client.PlayerPet)
         local Frontend = require(ReplicatedStorage.Library.Client.BreakableFrontend)
 
@@ -4152,13 +3552,9 @@ do
         if #pets == 0 then return end
 
         local infos, chests = {}, {}
-        if opts.priority ~= nil then
-            infos[1] = { uid = tostring(opts.priority), health = 0 }
-            chests[1] = infos[1]
-        end
-        for _, model in ipairs(opts.priority == nil and folder:GetChildren() or {}) do
+        for _, model in ipairs(folder:GetChildren()) do
             local uid = model:GetAttribute("BreakableUID")
-            if uid and model:IsA("Model") and (model:GetPivot().Position - center).Magnitude <= range then
+            if uid and model:IsA("Model") and (model:GetPivot().Position - hrp.Position).Magnitude <= tapRange then
                 local ok, b = pcall(Frontend.Get, uid)
                 b = ok and type(b) == "table" and b or {}
                 local info = { uid = tostring(uid), health = tonumber(b.health) or tonumber(b.maxHealth) or math.huge }
@@ -4200,15 +3596,12 @@ do
         if not fastOn then return end
         task.spawn(function()
             while mine == fastId and state.alive == true do
-                local ok, err = true, nil
-                if farmShared.owner == nil then ok, err = pcall(fastFarmTick) end
+                local ok, err = pcall(fastFarmTick)
                 if not ok then warn("[VY HUB] Fast Farm: " .. tostring(err)) end
                 task.wait(ok and 0.2 or 3)
             end
         end)
     end })
-    farmShared.tick = fastFarmTick
-    farmShared.range = function() return tapRange end
 
     farm:AddToggle({ Name = "Auto Tap Breakables", Default = false, Callback = function(v)
         tapOn = v == true
