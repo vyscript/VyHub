@@ -864,11 +864,15 @@ local function setupChristmasRngEvent()
             "NightSledRaidBoost", "NightSledRaidSanta", "NightSledRaidChest",
         },
         AutoBuyNextSled = false,
+        AutoEquipBestSled = false,
         AutoPlayNightSled = false,
         NightMode = "Selected Night",
         SelectedNight = 301,
         AutoEnterSled = false,
         AutoUseSledBoost = false,
+        AutoDetectEvilSanta = true,
+        AutoLeaveEvilSanta = false,
+        AutoRollInMinigames = true,
 
         AutoDice = false,
 
@@ -991,6 +995,18 @@ local function setupChristmasRngEvent()
         end
         return eventRoot() ~= nil
     end
+    local function inNightSledInstance()
+        local I = Instancing()
+        if I and type(I.IsInInstance) == "function" then
+            local ok, res = pcall(I.IsInInstance, "NightSled")
+            if ok then return res == true end
+        end
+        return false
+    end
+
+    local function inChristmasEventContext()
+        return inEvent() or inNightSledInstance()
+    end
     local function machineModel(name)
         local root = eventRoot()
         local interact = root and root:FindFirstChild("INTERACT")
@@ -1048,6 +1064,7 @@ local function setupChristmasRngEvent()
     local entering = false
     local function enterEvent()
         if inEvent() then return true end
+        if inNightSledInstance() then return false end
         if entering then return false end
         local I = Instancing()
         if not (I and type(I.Enter) == "function") then return false end
@@ -1067,7 +1084,7 @@ local function setupChristmasRngEvent()
     end
 
     local function doRoll()
-        if cfg.HideRolls == false then
+        if cfg.HideRolls == false and not inNightSledInstance() then
             local E = EggCmds()
             if E and type(E.Roll) == "function" then
                 local ok, success, msg = pcall(E.Roll, EVENT_ID)
@@ -1791,8 +1808,22 @@ local function setupChristmasRngEvent()
     local sledPurchasePending = false
     local nextSledEnter = 0
     local lastSledBoost = 0
-    local sledIdleSince = nil
     local nightSelectorMissingNotified = false
+    local nightSelectorNextTry = 0
+    local nightSelectorPendingUntil = 0
+    local nightSelectorAwaitingEntry = false
+    local nightSelectorSawRun = false
+    local nightSelectorBusy = false
+    local evilSantaState = "Waiting"
+    local evilSantaLastState = nil
+    local evilSantaSeenActive = false
+    local evilSantaLastEndsAt = 0
+    local evilSantaLeavePending = false
+    local autoEquipNextTry = 0
+    local autoEquipLastTarget = nil
+    local autoEquipLastAttempt = 0
+    local deckEnterNextTry = 0
+    local selectorOpenNextTry = 0
     local readSledLevel, nextSledToBuy
 
     local function isInInstance(name)
@@ -1802,12 +1833,119 @@ local function setupChristmasRngEvent()
         return ok and value == true
     end
 
+    local function getActiveNightSledRoot()
+        local things = workspace:FindFirstChild("__THINGS")
+        local container = things and things:FindFirstChild("__INSTANCE_CONTAINER")
+        local active = container and container:FindFirstChild("Active")
+        return active and active:FindFirstChild("NightSled") or nil
+    end
+
+    local function getEvilSantaModel()
+        local root = getActiveNightSledRoot()
+        return root and root:FindFirstChild("NightSledEvilSanta") or nil
+    end
+
     local function sledCall(fn, ...)
         if type(fn) ~= "function" then return false, "function unavailable" end
         setIdentity(2)
         local result = table.pack(pcall(fn, ...))
         setIdentity(7)
         return table.unpack(result, 1, result.n)
+    end
+
+    local function autoEquipBestSledPass()
+        if not cfg.AutoEquipBestSled then return end
+        if not inEvent() or isInInstance("NightSled") then return end
+        if os.clock() < autoEquipNextTry then return end
+
+        local Merchant = rmod("SledMerchantEquip", "Library", "Client", "NightSledCmds", "SledMerchant")
+        local Run = rmod("NightSledRunState", "Library", "Client", "NightSledCmds", "Run")
+        local SledData = rmod("NightSledData", "Library", "Util", "NightSledSleds")
+        local NightSledType = rmod("NightSledTypeEquip", "Library", "Types", "NightSled")
+        if not (Merchant and type(Merchant.Bind) == "function" and Run and type(Run.State) == "function"
+            and SledData and type(SledData.Get) == "function" and NightSledType
+            and type(NightSledType.NET) == "table") then
+            stats.Last = "Auto Equip Best Sled: native APIs unavailable"
+            autoEquipNextTry = os.clock() + 10
+            return
+        end
+
+        local getUps = debug and debug.getupvalues
+        if type(getUps) ~= "function" then
+            stats.Last = "Auto Equip Best Sled: executor upvalue API unavailable"
+            autoEquipNextTry = os.clock() + 15
+            return
+        end
+        local okUps, ups = pcall(getUps, Merchant.Bind)
+        local context = okUps and type(ups) == "table" and ups[1] or nil
+        if type(context) ~= "table" or type(context.Active) ~= "function"
+            or type(context.InvokeCustom) ~= "function" or context.instanceID ~= EVENT_ID then
+            autoEquipNextTry = os.clock() + 8
+            return
+        end
+        local okActive, active = sledCall(context.Active, context)
+        if not okActive or active ~= true then
+            autoEquipNextTry = os.clock() + 5
+            return
+        end
+
+        local okState, runState = sledCall(Run.State)
+        if not okState or type(runState) ~= "table" or type(runState.Sleds) ~= "table" then
+            autoEquipNextTry = os.clock() + 5
+            return
+        end
+
+        local bestId, bestInfo, bestSpeed = nil, nil, -math.huge
+        local seen = {}
+        for _, sledId in pairs(runState.Sleds) do
+            if type(sledId) == "string" and not seen[sledId] then
+                seen[sledId] = true
+                local okInfo, info = sledCall(SledData.Get, sledId)
+                local speed = okInfo and type(info) == "table" and tonumber(info.Speed) or nil
+                if speed and speed > bestSpeed then
+                    bestId, bestInfo, bestSpeed = (info.Id or sledId), info, speed
+                end
+            end
+        end
+        if not bestId or not bestInfo then
+            stats.Last = "Auto Equip Best Sled: no available sled found"
+            autoEquipNextTry = os.clock() + 10
+            return
+        end
+
+        if runState.Sled == bestId then
+            autoEquipLastTarget = nil
+            autoEquipNextTry = os.clock() + 5
+            return
+        end
+
+        if autoEquipLastTarget == bestId and os.clock() - autoEquipLastAttempt < 20 then
+            autoEquipNextTry = autoEquipLastAttempt + 20
+            return
+        end
+
+        local equipAction = NightSledType.NET.EquipSled
+        if type(equipAction) ~= "string" or equipAction == "" then
+            stats.Last = "Auto Equip Best Sled: EquipSled action unavailable"
+            autoEquipNextTry = os.clock() + 15
+            return
+        end
+        autoEquipLastTarget = bestId
+        autoEquipLastAttempt = os.clock()
+        local okEquip, result, detail = sledCall(context.InvokeCustom, context, equipAction, bestInfo.Id or bestId)
+        if okEquip and result == true then
+            task.wait(0.8)
+            local okVerify, verifyState = sledCall(Run.State)
+            if okVerify and type(verifyState) == "table" and verifyState.Sled == bestId then
+                stats.Last = "Auto Equip Best Sled: equipped " .. tostring(bestInfo.DisplayName or bestId)
+                autoEquipLastTarget = nil
+            else
+                stats.Last = "Auto Equip Best Sled: equip sent; verification pending"
+            end
+        else
+            stats.Last = "Auto Equip Best Sled: " .. tostring(detail or result or "request failed")
+        end
+        autoEquipNextTry = os.clock() + 5
     end
 
     local function sledUpgradePass()
@@ -1946,6 +2084,10 @@ local function setupChristmasRngEvent()
             sledPurchasePending = false
             return
         end
+        if isInInstance("NightSled") then
+            sledPurchasePending = false
+            return
+        end
         if os.clock() < sledBuyBlockedUntil then return end
 
         local _, sled = nextSledToBuy()
@@ -1961,7 +2103,6 @@ local function setupChristmasRngEvent()
             return
         end
         sledPurchasePending = true
-        if isInInstance("NightSled") then return end
         if not inEvent() then
             if not enterEvent() then
                 sledPurchasePending = false
@@ -2014,40 +2155,299 @@ local function setupChristmasRngEvent()
         end
     end
 
-    local function getNightSledSelector()
-        if type(genv.nightSled) == "function" then return genv.nightSled end
-        if type(rawget(_G, "nightSled")) == "function" then return rawget(_G, "nightSled") end
-        local ok, env = pcall(getfenv, 0)
-        if ok and type(env) == "table" and type(env.nightSled) == "function" then
-            return env.nightSled
+    local function getNightSledGuiState()
+        local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+        if not pg then return nil, nil, nil, nil end
+
+        local startGui = pg:FindFirstChild("NightSledStart")
+        local startFrame = startGui and startGui:FindFirstChild("Frame")
+        local startVisible = startGui ~= nil and startGui.Enabled == true
+            and startFrame ~= nil and startFrame.Visible == true
+        local items = startFrame and startFrame:FindFirstChild("ItemsFrame")
+        items = items and items:FindFirstChild("Items")
+        local startHolder = items and items:FindFirstChild("StartHolder")
+        local startOpen = startHolder and startHolder:FindFirstChild("Open")
+        local startButton = startOpen and startOpen:FindFirstChild("Button")
+
+        local message = pg:FindFirstChild("Message")
+        local messageFrame = message and message:FindFirstChild("Frame")
+        local contents = messageFrame and messageFrame:FindFirstChild("Contents")
+        local yesButton = contents and contents:FindFirstChild("Yes")
+        local desc = contents and (contents:FindFirstChild("CustomDesc") or contents:FindFirstChild("Desc"))
+        local messageText = desc and tostring(desc.Text or "") or ""
+        local yesVisible = message ~= nil and message.Enabled == true
+            and messageFrame ~= nil and messageFrame.Visible == true
+            and yesButton ~= nil and yesButton:IsA("GuiButton")
+            and yesButton.Visible == true and yesButton.Active == true
+            and (messageText == "" or string.find(string.lower(messageText), "sled mini game", 1, true) ~= nil)
+
+        local title = items and items:FindFirstChild("DifficultyTitle")
+        title = title and title:FindFirstChild("Title")
+        local titleText = title and tostring(title.Text or "") or ""
+        return startVisible, yesButton, yesVisible, startButton, titleText
+    end
+
+    local function clickSledGuiButton(button)
+        if not (button and button:IsA("GuiButton") and button.Visible and button.Active) then
+            return false, "button is not visible/active"
         end
-        return nil
+        local signalFire = firesignal or fire_signal
+        if type(signalFire) == "function" then
+            local ok = pcall(signalFire, button.Activated)
+            if ok then return true, "Activated signal" end
+        end
+        local activate = button.Activate
+        if type(activate) == "function" then
+            local ok = pcall(activate, button)
+            if ok then return true, "GuiButton:Activate" end
+        end
+
+        local pos, size = button.AbsolutePosition, button.AbsoluteSize
+        local x = math.floor(pos.X + size.X * 0.5)
+        local y = math.floor(pos.Y + size.Y * 0.5)
+        local downOk, downErr = withVimIdentity(function()
+            return rawVimMouse(true, x, y)
+        end)
+        if not downOk then return false, tostring(downErr) end
+        task.wait(0.06)
+        local upOk, upErr = withVimIdentity(function()
+            return rawVimMouse(false, x, y)
+        end)
+        return upOk, upOk and "VirtualInputManager click" or tostring(upErr)
+    end
+
+    local function driveNativeNightSelector(inNightSled)
+        local SledNight = rmod("SledNightSelector", "Library", "Client", "ChristmasRngCmds", "SledNight")
+        local Deck = rmod("SledDeckSelector", "Library", "Client", "ChristmasRngCmds", "SledDeck")
+        if not SledNight or not Deck then
+            return false, "native SledNight/SledDeck module unavailable"
+        end
+
+        local startVisible, yesButton, yesVisible, startButton = getNightSledGuiState()
+        if yesVisible then
+            local clicked, detail = clickSledGuiButton(yesButton)
+            if clicked then
+                nightSelectorPendingUntil = os.clock() + 15
+                return true, "sled minigame confirmation accepted (" .. tostring(detail) .. ")"
+            end
+            return false, "could not confirm Night Sled: " .. tostring(detail)
+        end
+        if startVisible then
+            local targetNight
+            if cfg.NightMode == "Max Night" then
+                local okBest, best = sledCall(SledNight.BestNight)
+                targetNight = okBest and tonumber(best) or nil
+                if not targetNight then return false, "BestNight value unavailable" end
+            elseif cfg.NightMode == "Menu Selection" then
+                local okCurrent, current = sledCall(SledNight.Night)
+                targetNight = okCurrent and tonumber(current) or nil
+                if not targetNight then return false, "menu selection unavailable" end
+            else
+                targetNight = math.max(1, math.floor(tonumber(cfg.SelectedNight) or 1))
+            end
+
+            if cfg.NightMode ~= "Menu Selection" then
+                local okCurrent, current = sledCall(SledNight.Night)
+                if not okCurrent or tonumber(current) ~= targetNight then
+                    local okSet, result = sledCall(SledNight.SetNight, targetNight)
+                    if not okSet or result == false then
+                        return false, "SetNight failed: " .. tostring(result)
+                    end
+                    task.wait(0.1)
+                end
+            end
+
+            local _, _, _, refreshedButton = getNightSledGuiState()
+            startButton = refreshedButton or startButton
+            if not (startButton and startButton:IsA("GuiButton") and startButton.Visible and startButton.Active) then
+                return false, "Start! button is not ready"
+            end
+            local clicked, detail = clickSledGuiButton(startButton)
+            if not clicked then return false, "Start! activation failed: " .. tostring(detail) end
+            nightSelectorPendingUntil = os.clock() + 15
+            return true, "native Start! callback activated for Night " .. tostring(targetNight)
+        end
+
+        local okHolding, holding = sledCall(Deck.Holding)
+        holding = okHolding and holding == true
+        local okIntent, intent = sledCall(Deck.Intent)
+        intent = okIntent and intent or nil
+        local okIsOpen, selectorOpen = sledCall(SledNight.IsOpen)
+        selectorOpen = okIsOpen and selectorOpen == true
+        if intent == "boss" then
+            return false, "Evil Santa deck intent detected; ride selector skipped"
+        end
+        if selectorOpen and not startVisible then
+            return false, "native selector is open; waiting for Start window"
+        end
+        if not holding and intent == nil and not inNightSled and not selectorOpen then
+            if os.clock() < deckEnterNextTry then return false, "waiting for launch-deck entry" end
+            local root = rootPart()
+            if not root then return false, "character root unavailable" end
+            local okEnter, entered = sledCall(Deck.Enter, "ride", root.CFrame)
+            deckEnterNextTry = os.clock() + (okEnter and entered and 4 or 2)
+            if okEnter and entered then
+                return true, "launch-deck entry requested; waiting for native transition"
+            end
+            return false, "launch-deck entry refused: " .. tostring(entered)
+        end
+        if not selectorOpen and os.clock() >= selectorOpenNextTry then
+            local okOpen, result = sledCall(SledNight.Open)
+            selectorOpenNextTry = os.clock() + 3
+            if okOpen and result ~= false then
+                return true, "native Night Sled selector opening; waiting for GUI"
+            end
+            return false, "native selector open failed: " .. tostring(result)
+        end
+
+        return false, "waiting for Night Sled selector/confirmation"
     end
 
     local function nightSelectorPass()
-        if not cfg.AutoPlayNightSled or sledPurchasePending then return end
-        local selector = getNightSledSelector()
-        if not selector then
-            if not nightSelectorMissingNotified then
-                nightSelectorMissingNotified = true
-                stats.Last = "Night selection helper not found (nightSled function)"
-            end
-            return
-        end
-        nightSelectorMissingNotified = false
+        if not cfg.AutoPlayNightSled or nightSelectorBusy then return end
 
-        local selected = math.max(1, math.floor(tonumber(cfg.SelectedNight) or 1))
-        setIdentity(2)
-        local ok, err
-        if cfg.NightMode == "Max Night" then
-            ok, err = pcall(selector, math.huge)
-        elseif cfg.NightMode == "Menu Selection" then
-            ok, err = pcall(selector)
-        else
-            ok, err = pcall(selector, selected)
+        local now = os.clock()
+        local inNightSled = isInInstance("NightSled")
+        if inNightSled then
+            local Deck = rmod("SledDeckForIntent", "Library", "Client", "ChristmasRngCmds", "SledDeck")
+            local okIntent, intent = false, nil
+            if Deck and type(Deck.Intent) == "function" then
+                okIntent, intent = sledCall(Deck.Intent)
+            end
+            if okIntent and intent == "boss" then return end
         end
-        setIdentity(7)
-        if not ok then stats.Last = "Night selection error: " .. tostring(err) end
+        if sledPurchasePending and not inNightSled then return end
+        if inNightSled then sledPurchasePending = false end
+
+        if inNightSled then
+            nightSelectorSawRun = true
+            nightSelectorAwaitingEntry = false
+            nightSelectorPendingUntil = 0
+
+            local Night = rmod("NightSled", "Library", "Client", "NightSledCmds")
+            local raid
+            if Night and type(Night.Feature) == "function" then
+                local okRaid, value = sledCall(Night.Feature, "Raid")
+                if okRaid then raid = value end
+            end
+
+            if type(raid) == "table" and type(raid.Active) == "function" then
+                local okActive, active = sledCall(raid.Active)
+                if okActive and active == true then
+                    nightSelectorNextTry = 0
+                    return
+                end
+            end
+        else
+            if nightSelectorSawRun then
+                nightSelectorSawRun = false
+                nightSelectorAwaitingEntry = false
+                nightSelectorPendingUntil = 0
+                nightSelectorNextTry = now + 2
+                return
+            end
+            if not inEvent() then return end
+        end
+
+        if now < nightSelectorNextTry then return end
+        nightSelectorBusy = true
+        local ok, detail = driveNativeNightSelector(inNightSled)
+        nightSelectorBusy = false
+        nightSelectorNextTry = os.clock() + (ok and 1.0 or 0.5)
+
+        if ok then
+            nightSelectorMissingNotified = false
+            stats.Last = "Night Sled: " .. tostring(detail)
+        else
+            stats.Last = "Night Sled: " .. tostring(detail)
+            if string.find(tostring(detail), "module unavailable", 1, true) then
+                nightSelectorMissingNotified = true
+            end
+        end
+    end
+
+    local function evilSantaPass()
+        if not (cfg.AutoDetectEvilSanta or cfg.AutoLeaveEvilSanta) then return end
+
+        local inNight = isInInstance("NightSled")
+        local deck = rmod("SledDeckSanta", "Library", "Client", "ChristmasRngCmds", "SledDeck")
+        local okIntent, intent = false, nil
+        if deck and type(deck.Intent) == "function" then
+            okIntent, intent = sledCall(deck.Intent)
+        end
+        local model = getEvilSantaModel()
+        local Boss = rmod("NightSledBoss", "Library", "Client", "NightSledCmds", "Boss")
+        local active, endsAt = false, 0
+        if Boss and type(Boss.Active) == "function" then
+            local okActive, value, untilAt = sledCall(Boss.Active)
+            if okActive then
+                active = value == true
+                endsAt = tonumber(untilAt) or 0
+            end
+        end
+
+        local bossRun = inNight and (intent == "boss" or model ~= nil or active)
+        if bossRun then
+            if active or model then
+                evilSantaSeenActive = true
+                if endsAt > 0 then evilSantaLastEndsAt = endsAt end
+            end
+            evilSantaState = active and "Evil Santa Active"
+                or (model and "Evil Santa Model Present" or "Evil Santa Waiting/Finished")
+            local serverNow = 0
+            pcall(function() serverNow = workspace:GetServerTimeNow() end)
+            local timerExpired = evilSantaLastEndsAt > 0 and serverNow >= (evilSantaLastEndsAt + 1)
+            local bossGone = model == nil
+            if cfg.AutoLeaveEvilSanta and evilSantaSeenActive and not active
+                and (bossGone or timerExpired) and not evilSantaLeavePending then
+                evilSantaLeavePending = true
+                stats.Last = "Evil Santa ended; returning from Night Sled"
+                if deck and type(deck.Return) == "function" then
+                    local okReturn, result = sledCall(deck.Return)
+                    if not okReturn then
+                        evilSantaLeavePending = false
+                        stats.Last = "Evil Santa return failed: " .. tostring(result)
+                    else
+                        evilSantaState = "Leaving Evil Santa"
+                    end
+                else
+                    evilSantaLeavePending = false
+                    stats.Last = "Evil Santa return API unavailable"
+                end
+            end
+        else
+            evilSantaSeenActive = false
+            evilSantaLastEndsAt = 0
+            evilSantaLeavePending = false
+            if inEvent() then
+                local Gate = rmod("EvilSantaBossGate", "Library", "Client", "ChristmasRngCmds", "BossGate")
+                if not Gate then
+                    evilSantaState = "Gate detector unavailable"
+                    return
+                end
+                local okOpen, isOpen = sledCall(Gate.IsOpen)
+                local okDark, isDark = sledCall(Gate.IsDark)
+                if not okOpen or not okDark then
+                    evilSantaState = "Reading gate state"
+                    return
+                end
+                evilSantaState = isOpen and "Gate Open" or (isDark and "Warning / Active" or "Waiting")
+            else
+                evilSantaState = inNight and "Night Sled Active" or "Outside Christmas RNG"
+            end
+        end
+
+        if evilSantaState ~= evilSantaLastState then
+            evilSantaLastState = evilSantaState
+            stats.Last = "Evil Santa: " .. evilSantaState
+            if evilSantaState == "Gate Open" then
+                say("Evil Santa gate is open. The portal is on the launch deck.", 8)
+            elseif evilSantaState == "Evil Santa Active" then
+                say("Evil Santa spawned. The 3-minute encounter is active.", 5)
+            elseif evilSantaState == "Leaving Evil Santa" then
+                say("Evil Santa encounter ended. Returning to Christmas RNG.", 5)
+            end
+        end
     end
 
     local function steerSled(raid, lane)
@@ -2071,6 +2471,10 @@ local function setupChristmasRngEvent()
         if not Deck then return end
 
         if isInInstance("NightSled") then
+            nightSelectorSawRun = true
+            nightSelectorAwaitingEntry = false
+            nightSelectorPendingUntil = 0
+
             local raid
             if Night and type(Night.Feature) == "function" then
                 local ok, value = sledCall(Night.Feature, "Raid")
@@ -2079,7 +2483,6 @@ local function setupChristmasRngEvent()
             if type(raid) == "table" and type(raid.Active) == "function" then
                 local okActive, active = sledCall(raid.Active)
                 if okActive and active == true then
-                    sledIdleSince = nil
                     local okGate, gate = sledCall(raid.Next)
                     if okGate and type(gate) == "table" then
                         if cfg.AutoUseSledBoost and gate.BoostReady
@@ -2091,22 +2494,11 @@ local function setupChristmasRngEvent()
                             steerSled(raid, gate.Cheap)
                         end
                     end
-                    return
-                end
-            end
-
-            local okIntent, intent = sledCall(Deck.Intent)
-            if okIntent and intent == "ride" then
-                sledIdleSince = sledIdleSince or os.clock()
-                if os.clock() - sledIdleSince > 45 then
-                    sledIdleSince = nil
-                    sledCall(Deck.Return)
                 end
             end
             return
         end
-
-        sledIdleSince = nil
+        if cfg.AutoPlayNightSled then return end
         if not cfg.AutoEnterSled or sledPurchasePending or os.clock() < nextSledEnter then return end
         if Deck.Holding then
             local okHolding, holding = sledCall(Deck.Holding)
@@ -2152,12 +2544,22 @@ local function setupChristmasRngEvent()
         SLED_UPGRADE_BY_NAME = SLED_UPGRADE_BY_NAME,
         SledUpgradePass = sledUpgradePass,
         SledBuyPass = sledBuyPass,
+        AutoEquipBestSledPass = autoEquipBestSledPass,
         AutoSledPass = autoSledPass,
         NightSelectorPass = nightSelectorPass,
+        EvilSantaPass = evilSantaPass,
+        EvilSantaStatus = function() return evilSantaState end,
         IsInInstance = isInInstance,
         ReadSledLevel = readSledLevel,
         NextSledToBuy = nextSledToBuy,
-        ResetNightSelectorNotice = function() nightSelectorMissingNotified = false end,
+        ResetNightSelectorNotice = function()
+            nightSelectorMissingNotified = false
+            nightSelectorNextTry = 0
+            nightSelectorAwaitingEntry = false
+            nightSelectorPendingUntil = 0
+            nightSelectorSawRun = isInInstance("NightSled")
+            nightSelectorBusy = false
+        end,
         ResetEnterTimer = function() nextSledEnter = 0 end,
         ResetUpgradeTimer = function() sledUpgradeNextTry = 0 end,
         ResetBuyTimer = function() sledBuyBlockedUntil = 0 end,
@@ -2577,15 +2979,17 @@ local function setupChristmasRngEvent()
 
     loop("SledUpgrades", 1, function() return cfg.AutoBuySledUpgrades end, sledAutomation.SledUpgradePass)
     loop("SledPurchase", 1, function() return cfg.AutoBuyNextSled end, sledAutomation.SledBuyPass)
+    loop("BestSledEquip", 5, function() return cfg.AutoEquipBestSled end, sledAutomation.AutoEquipBestSledPass)
     loop("NightSelection", 0.1, function() return cfg.AutoPlayNightSled end, sledAutomation.NightSelectorPass)
     loop("NightSled", 0.25, function() return cfg.AutoEnterSled or cfg.AutoUseSledBoost or cfg.AutoPlayNightSled end, sledAutomation.AutoSledPass)
+    loop("EvilSanta", 1, function() return cfg.AutoDetectEvilSanta or cfg.AutoLeaveEvilSanta end, sledAutomation.EvilSantaPass)
 
     loop("DiceCraft", 4, function() return cfg.AutoCraftDice end, function() diceCraftPass() end)
     loop("GoldBell", 0.25, function() return true end, goldTick)
 
     local joinFails = 0
     loop("Join", 8, function() return cfg.AutoJoin end, function()
-        if inEvent() then joinFails = 0 return end
+        if inChristmasEventContext() then joinFails = 0 return end
         if joinFails >= 3 then
             joinFails = 0
             task.wait(60)
@@ -2598,14 +3002,17 @@ local function setupChristmasRngEvent()
     for idx = 1, MAX_ROLL_THREADS do
         task.spawn(function()
             while alive() do
-                if cfg.AutoRoll and idx <= cfg.RollThreads and inEvent() and not rollBlocked() then
+                local inNightMinigame = cfg.AutoRollInMinigames and inNightSledInstance()
+                local rollContext = inEvent() or inNightMinigame
+                local allowedWorker = not inNightMinigame or idx == 1
+                if cfg.AutoRoll and idx <= cfg.RollThreads and rollContext and allowedWorker and not rollBlocked() then
                     rollInFlight = rollInFlight + 1
                     local ok, success = pcall(doRoll)
                     rollInFlight = rollInFlight - 1
                     if ok and success then
                         if cfg.RollDelay > 0 then task.wait(cfg.RollDelay) else task.wait() end
                     else
-                        task.wait(0.15)
+                        task.wait(inNightMinigame and 0.75 or 0.15)
                     end
                 else
                     task.wait(0.4)
@@ -3001,16 +3408,15 @@ local function setupChristmasRngEvent()
         end)
     end })
     toggle(evMain, "Auto Join / Stay In Event", cfg.AutoJoin, function(v) cfg.AutoJoin = v end)
-    label(evMain, "Most Event features only work while you are inside Christmas RNG.")
 
     local evRoll = section(subMain, "Rolling")
     toggle(evRoll, "Auto Roll", cfg.AutoRoll, function(v) cfg.AutoRoll = v end)
+    toggle(evRoll, "Auto Roll In Night Sled / Evil Santa", cfg.AutoRollInMinigames, function(v) cfg.AutoRollInMinigames = v end)
     toggle(evRoll, "Hide Rolls Animation (No Pet Animation)", cfg.HideRolls, function(v) cfg.HideRolls = v end)
     evRoll:AddSlider({ Name = "Roll Delay (0 = max speed)", Min = 0, Max = 2, Default = cfg.RollDelay, Decimals = 0.01, Suffix = "s",
         Callback = function(v) cfg.RollDelay = tonumber(v) or 0 end })
     evRoll:AddSlider({ Name = "Parallel Rolls (Threads)", Min = 1, Max = MAX_ROLL_THREADS, Default = cfg.RollThreads, Decimals = 1,
         Callback = function(v) cfg.RollThreads = math.clamp(math.floor(tonumber(v) or 1), 1, MAX_ROLL_THREADS) end })
-    label(evRoll, "More threads roll faster. Use 1-2 threads if you rely on the Gold Bell automation (Dice tab).")
 
     UI.SledControls = (function(sledTab)
     local evNightSled = section(sledTab, "Night Sled")
@@ -3066,9 +3472,24 @@ local function setupChristmasRngEvent()
         if v then sledAutomation.ResetBuyTimer() end
         if not v then sledAutomation.CancelPending() end
     end)
+    toggle(evSledCollection, "Auto Equip Best Sled", cfg.AutoEquipBestSled, function(v)
+        cfg.AutoEquipBestSled = v
+        if v then task.defer(sledAutomation.AutoEquipBestSledPass) end
+    end)
     local nextSledStatus = label(evSledCollection, "Next Sled: -")
 
-    return { NightStatus = nightSledStatus, NextSledStatus = nextSledStatus }
+    local evSanta = section(sledTab, "Evil Santa")
+    toggle(evSanta, "Auto Detect Evil Santa", cfg.AutoDetectEvilSanta, function(v)
+        cfg.AutoDetectEvilSanta = v
+        if v then sledAutomation.EvilSantaPass() end
+    end)
+    toggle(evSanta, "Auto Leave After Evil Santa", cfg.AutoLeaveEvilSanta, function(v)
+        cfg.AutoLeaveEvilSanta = v
+        if v then sledAutomation.EvilSantaPass() end
+    end)
+    local evilSantaStatus = label(evSanta, "Evil Santa: Waiting")
+
+    return { NightStatus = nightSledStatus, NextSledStatus = nextSledStatus, EvilSantaStatus = evilSantaStatus }
 
     end)(UI.SledTab)
 
@@ -3085,7 +3506,6 @@ local function setupChristmasRngEvent()
             end
         end)
     end)
-    label(evDice, "Turns on the game's own dice auto-buy. Basic Lucky Dice only come from the Dice Merchant.")
 
     local evDiceCraft = section(subDice, "Dice Crafting")
     toggle(evDiceCraft, "Auto Craft Dice (Lucky Dice II > Mega > Mega II)", cfg.AutoCraftDice, function(v)
@@ -3165,8 +3585,6 @@ local function setupChristmasRngEvent()
     evGoldBell:AddSlider({ Name = "Max Wait For Chest Luck", Min = 30, Max = 600, Default = cfg.GoldWaitTimeout, Decimals = 1, Suffix = "s",
         Callback = function(v) cfg.GoldWaitTimeout = math.max(30, math.min(600, math.floor(tonumber(v) or 180))) end })
     local goldBellLbl = label(evGoldBell, "Gold Bell: Off")
-    label(evGoldBell, "On a Gold Bell with a Mega Lucky Dice II: pauses rolling, uses 1 dice, waits for the Mega Chest x2 Luck, then resumes. With no dice it keeps rolling.")
-    label(evGoldBell, "Needs: Auto Roll + Auto Break Mega Chest (Chests & Weather) + Farming tab breaking.")
 
     local evLuckyDice = section(subDice, "Use Lucky Dice (Timer)")
     toggle(evLuckyDice, "Auto Use Lucky Dice", cfg.UseDice1, function(v) cfg.UseDice1 = v end)
@@ -3174,7 +3592,6 @@ local function setupChristmasRngEvent()
     toggle(evLuckyDice, "Auto Use Mega Lucky Dice", cfg.UseDice3, function(v) cfg.UseDice3 = v end)
     evLuckyDice:AddSlider({ Name = "Dice Use Delay", Min = 0.2, Max = 30, Default = cfg.DiceInterval, Decimals = 0.1, Suffix = "s",
         Callback = function(v) cfg.DiceInterval = tonumber(v) or 1 end })
-    label(evLuckyDice, "Uses a dice every delay. These use up the same dice Dice Crafting needs - turn them off while crafting.")
 
     local evTimers = section(subChests, "Chest Timers")
     local timerLabels = {}
@@ -3242,13 +3659,11 @@ local function setupChristmasRngEvent()
 
     local evMega = section(subChests, "Mega Chest")
     toggle(evMega, "Auto Break Mega Chest (Teleport To It)", cfg.AutoMega, function(v) cfg.AutoMega = v end)
-    label(evMega, "Teleports only while the chest is up - turn on the Farming tab features to break it. Breaking it gives x2 Chest Luck.")
 
     local evZone = section(subChests, "Luck Chests (Zones 2-5)")
     for _, z in ipairs(ZONES) do
         toggle(evZone, z.label, cfg.AutoZone[z.n], function(v) cfg.AutoZone[z.n] = v end)
     end
-    label(evZone, "Teleports above the chest while it is up, then returns you. Turn on Farming tab features to break it.")
 
     local evWeather = section(subChests, "Weather")
     toggle(evWeather, "Auto Weather Rotation (Zones 2-5)", cfg.AutoWeather, function(v)
@@ -3261,7 +3676,6 @@ local function setupChristmasRngEvent()
         end
     end)
     local evWeatherLbl = label(evWeather, "Weather: -")
-    label(evWeather, "Auto Weather Rotation teleports you to the zone with the active weather. The timer above always shows.")
     local function refreshWeatherLabel()
         local ok, s = pcall(weather.Read)
         local txt = ok and weather.LabelText(s) or "Active: Unknown (weather attributes unreadable)"
@@ -3300,7 +3714,6 @@ local function setupChristmasRngEvent()
             say("No upgrade left in the selected groups (" .. tostring(cost) .. ").", 5)
         end
     end })
-    label(evUp, "Buys the cheapest upgrade in the picked categories. 'Buy Everything' ignores the categories.")
 
     local evStation = section(subUp, "Stations")
     toggle(evStation, "Auto Claim Stations (Zones 2-5, No Teleport)", cfg.AutoStation, function(v) cfg.AutoStation = v end)
@@ -3321,7 +3734,6 @@ local function setupChristmasRngEvent()
             if not sellPass(true) then say("Nothing to sell right now.") end
         end)
     end })
-    label(evSell, "Huge / Titanic / Gargantuan, locked and untradable pets are never sold.")
 
     local evPotCraft = section(subPets, "Potion Crafting")
     toggle(evPotCraft, "Auto Potion Crafting", cfg.AutoCraft, function(v)
@@ -3337,7 +3749,6 @@ local function setupChristmasRngEvent()
     multi(evPotCraft, "Recipes To Craft", recipeNames, recipeDefaults, function(picked)
         for rid = 1, 12 do cfg.CraftRecipes[rid] = picked[CRAFT_RECIPES[rid].name] == true end
     end)
-    label(evPotCraft, "Crafts the picked potions from zone ingredients and lower-tier potions.")
 
     local evPot = section(subPets, "Drink Potions")
     local kindNames, kindDefaults = {}, {}
@@ -3352,7 +3763,6 @@ local function setupChristmasRngEvent()
     evPot:AddDropdown({ Name = "Drink Tier", Items = { "Highest", "Lowest" },
         Default = cfg.ConsumeTier, Callback = function(v) cfg.ConsumeTier = tostring(v) end })
     toggle(evPot, "Skip Potion While Same Weather Is Active", cfg.SkipWeather, function(v) cfg.SkipWeather = v end)
-    label(evPot, "Drinks a picked potion only when that boost is not already running.")
 
     local GOLD_STATE_TEXT = {
         Off = "off", Watching = "watching", GoldNoDice = "no dice - rolling", Skipped = "skipped - rolling",
@@ -3385,8 +3795,8 @@ local function setupChristmasRngEvent()
     task.spawn(function()
         while alive() do
             local text = string.format(
-                "In event: %s  |  RNG Coins: %s\nRolls: %d  RNG Upgrades: %d  Sold: %d\nSled Upgrades: %d  Sleds Bought: %d  |  Mega: %d\nPotions crafted: %d  drunk: %d\n%s",
-                inEvent() and "yes" or "no", shorten(balance()),
+                "In event/minigame: %s  |  RNG Coins: %s\nRolls: %d  RNG Upgrades: %d  Sold: %d\nSled Upgrades: %d  Sleds Bought: %d  |  Mega: %d\nPotions crafted: %d  drunk: %d\n%s",
+                inChristmasEventContext() and "yes" or "no", shorten(balance()),
                 stats.Rolls, stats.Upgrades, stats.Sold,
                 stats.SledUpgrades or 0, stats.SledsBought or 0, stats.Mega,
                 stats.Crafted, stats.Drunk, tostring(stats.Last))
@@ -3398,6 +3808,7 @@ local function setupChristmasRngEvent()
                     or (cfg.NightMode == "Menu Selection" and "Menu Selection"
                     or ("Night " .. tostring(cfg.SelectedNight)))
                 UI.SledControls.NightStatus:SetText("Night Sled: " .. stateText .. " | " .. modeText)
+                UI.SledControls.EvilSantaStatus:SetText("Evil Santa: " .. tostring(sledAutomation.EvilSantaStatus()))
                 local _, sled = sledAutomation.NextSledToBuy()
                 if sled then
                     local level = sledAutomation.ReadSledLevel()
@@ -3413,7 +3824,7 @@ local function setupChristmasRngEvent()
 
     task.spawn(function()
         task.wait(1.5)
-        if alive() and cfg.AutoJoin and not inEvent() then enterEvent() end
+        if alive() and cfg.AutoJoin and not inChristmasEventContext() then enterEvent() end
     end)
 
     genv.VyChristmasRng = {
@@ -3463,7 +3874,6 @@ local activeKey = CURRENT_WORLD and keyByWorld[CURRENT_WORLD]
 if activeKey then
     local cfg = KEY_CONFIG[activeKey]
     label(keySection, "World " .. tostring(CURRENT_WORLD) .. ": " .. cfg.World)
-    label(keySection, "Teleport to the matching chest before opening.")
     keySection:AddDropdown({
         Name = cfg.Label .. " Amount", Items = KEY_CHOICES, Default = "1",
         Callback = function(v) keyState[activeKey .. "Amount"] = tonumber(v) or 1 end,
@@ -3482,7 +3892,6 @@ local activeWheel = CURRENT_WORLD and wheelByWorld[CURRENT_WORLD]
 if activeWheel then
     local cfg = WHEEL_CONFIG[activeWheel]
     label(wheelSection, "World " .. tostring(CURRENT_WORLD) .. ": " .. cfg.World)
-    label(wheelSection, "Teleport to the matching wheel before spinning.")
     wheelSection:AddToggle({
         Name = "Auto " .. cfg.Label, Default = false,
         Callback = function(v) setWheelEnabled(activeWheel, v) end,
@@ -3496,7 +3905,6 @@ buffSection:AddToggle({ Name = "Auto Eat Fruit", Default = false, Callback = set
 buffSection:AddToggle({ Name = "Auto Use Toys", Default = false, Callback = setAllToysEnabled })
 
 local farm = section(UI.FarmTab, "All-World Breakables")
-label(farm, "Farming works in every supported world and breakable area.")
 do
     local tapOn, tapMode, tapRange, loopId = false, GUMBALL_TAP_MODES[1], 80, 0
 
@@ -3912,8 +4320,6 @@ invis.toggle = characterSection:AddToggle({ Name = "Invisible Character", Defaul
     setInvisible(v == true)
 end })
 local invisStatusLabel = label(characterSection, "Invisible Character: Off")
-label(characterSection, "Parks your real character on a hidden platform far away and lets you move a see-through copy that only you see. Other players see you at the platform, not where you are.")
-label(characterSection, "While ON, actions that need your real character nearby (farming, chests, machines, event teleports) may not work. Turn it OFF to return.")
 task.spawn(function()
     while state.alive do
         pcall(function() invisStatusLabel:SetText("Invisible Character: " .. tostring(invis.status)) end)
